@@ -1,0 +1,66 @@
+{
+  "schema": "cir-lto-scale-programs",
+  "schema_version": 1,
+  "default_bench_dir": "/home/medicalwealth/clangir-research/benchmarks/production",
+  "programs": [
+    {
+      "name": "lua",
+      "description": "Lua 5.4.7 interpreter, deterministic VM/table/string workload (33 TUs)",
+      "root": "lua-5.4.7",
+      "sources": [
+        "src/lapi.c",
+        "src/lauxlib.c",
+        "src/lbaselib.c",
+        "src/lcode.c",
+        "src/lcorolib.c",
+        "src/lctype.c",
+        "src/ldblib.c",
+        "src/ldebug.c",
+        "src/ldo.c",
+        "src/ldump.c",
+        "src/lfunc.c",
+        "src/lgc.c",
+        "src/linit.c",
+        "src/liolib.c",
+        "src/llex.c",
+        "src/lmathlib.c",
+        "src/lmem.c",
+        "src/loadlib.c",
+        "src/lobject.c",
+        "src/lopcodes.c",
+        "src/loslib.c",
+        "src/lparser.c",
+        "src/lstate.c",
+        "src/lstring.c",
+        "src/lstrlib.c",
+        "src/ltable.c",
+        "src/ltablib.c",
+        "src/ltm.c",
+        "src/lua.c",
+        "src/lundump.c",
+        "src/lutf8lib.c",
+        "src/lvm.c",
+        "src/lzio.c"
+      ],
+      "include_dirs": [
+        "src"
+      ],
+      "cflags": [
+        "-DLUA_USE_POSIX"
+      ],
+      "link_flags": [
+        "-lm"
+      ],
+      "run_args": [
+        "-e",
+        "local t={} for i=1,100000 do t[i]=(i*17)%1009 end local s=0 for r=1,1000 do for i=1,#t do s=(s+t[i]*i)%1000000007 end end print(s)"
+      ],
+      "run_repeats": 3,
+      "timeout": 180,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    }
+  ]
+}

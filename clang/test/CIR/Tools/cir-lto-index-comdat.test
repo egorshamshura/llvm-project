@@ -1,0 +1,48 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -x c++ -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/good-a.cpp -o %t/good-a.cir
+// RUN: %clang_cc1 -x c++ -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/good-b.cpp -o %t/good-b.cir
+// RUN: cir-opt %t/good-a.cir --cir-emit-summary='output=%t/good-a.summary.json' -o /dev/null
+// RUN: cir-opt %t/good-b.cir --cir-emit-summary='output=%t/good-b.summary.json' -o /dev/null
+// RUN: cir-lto-index --inline-threshold=300 %t/good-a.summary.json %t/good-b.summary.json -o %t/good.json
+// RUN: FileCheck %s --check-prefix=GOOD --input-file=%t/good.json
+// RUN: %clang_cc1 -x c++ -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/bad-a.cpp -o %t/bad-a.cir
+// RUN: %clang_cc1 -x c++ -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/bad-b.cpp -o %t/bad-b.cir
+// RUN: cir-opt %t/bad-a.cir --cir-emit-summary='output=%t/bad-a.summary.json' -o /dev/null
+// RUN: cir-opt %t/bad-b.cir --cir-emit-summary='output=%t/bad-b.summary.json' -o /dev/null
+// RUN: cir-lto-index --inline-threshold=300 %t/bad-a.summary.json %t/bad-b.summary.json -o %t/bad.json
+// RUN: FileCheck %s --check-prefix=BAD --input-file=%t/bad.json
+
+// CIR prints C++ inline comdats without a group name. The index treats each
+// such symbol as its own ODR unit, groups definitions from all modules,
+// picks a deterministic representative, and compares body fingerprints.
+// A real ODR violation (different inline bodies) is reported as inconsistent.
+
+//--- good-a.cpp
+inline int f(int x) { return x + 1; }
+int a() { return f(1); }
+
+//--- good-b.cpp
+inline int f(int x) { return x + 1; }
+int b() { return f(2); }
+
+//--- bad-a.cpp
+inline int f(int x) { return x + 1; }
+int a() { return f(1); }
+
+//--- bad-b.cpp
+inline int f(int x) { return x + 2; }
+int b() { return f(2); }
+
+// GOOD: "comdat_groups": [
+// GOOD: "name": "_Z1fi"
+// GOOD: "implied_by_symbol": true
+// GOOD: "representative_module": "good-a"
+// GOOD: "odr_consistent": true
+// GOOD: "body_fingerprint":
+// GOOD: "body_fingerprint":
+
+// BAD: "comdat_groups": [
+// BAD: "name": "_Z1fi"
+// BAD: "odr_consistent": false
+// BAD: "body_fingerprint":
+// BAD: "body_fingerprint":

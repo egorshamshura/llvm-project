@@ -4947,6 +4947,10 @@ mlir::LogicalResult CIRToLLVMSelectOpLowering::matchAndRewrite(
   }
 
   mlir::Value llvmCondition = adaptor.getCondition();
+  if (op->hasAttr("cir.profile_step"))
+    (void)mlir::LLVM::ZExtOp::create(
+        rewriter, op.getLoc(), mlir::IntegerType::get(op.getContext(), 64),
+        llvmCondition);
   rewriter.replaceOpWithNewOp<mlir::LLVM::SelectOp>(
       op, llvmCondition, adaptor.getTrueValue(), adaptor.getFalseValue());
 

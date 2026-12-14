@@ -1,0 +1,44 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/dep.c -o %t/dep.cir
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/caller.c -o %t/caller.cir
+// RUN: cir-opt %t/caller.cir --cir-import-index="index=%t/index.json module=caller cir-dir=%t" -o %t/imported.cir
+// RUN: FileCheck %s --check-prefix=IMPORT --input-file=%t/imported.cir
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -emit-obj %t/imported.cir -o %t/imported.o
+
+// The imported clone has internal linkage, so it must not retain the source
+// function's hidden visibility: LLVM rejects local linkage with non-default
+// visibility. Before the fix this test crashed in LLVM module translation.
+
+// IMPORT-DAG: cir.func internal private dso_local @__cir_import_dep_hidden_fn(
+// IMPORT-DAG: cir.call @__cir_import_dep_hidden_fn(
+
+//--- dep.c
+__attribute__((visibility("hidden"))) int hidden_fn(int x) { return x + 1; }
+
+//--- caller.c
+extern int hidden_fn(int);
+
+int call_hidden(int x) { return hidden_fn(x); }
+
+//--- index.json
+{
+  "schema": "cir-lto-index",
+  "schema_version": 1,
+  "plans": [
+    {
+      "module": "caller.summary.json",
+      "import_candidates": [
+        {
+          "caller": "call_hidden",
+          "callee": "hidden_fn",
+          "callee_module": "dep.summary.json",
+          "ops": 5,
+          "loops": 0,
+          "linkage": "external",
+          "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>",
+          "scc_rank": 0
+        }
+      ]
+    }
+  ]
+}

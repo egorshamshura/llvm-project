@@ -1,0 +1,12 @@
+{
+  "functions": {
+    "dispatch_add": 25000000,
+    "dispatch_mul": 25000000,
+    "dispatch_xor": 25000000,
+    "dispatch_rot": 25000000,
+    "dispatch_mix": 25000000,
+    "dispatch_avg": 25000000,
+    "dispatch_pick": 25000000,
+    "dispatch_hash": 25000000
+  }
+}

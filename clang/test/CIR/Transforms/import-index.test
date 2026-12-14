@@ -1,0 +1,84 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/dep.c -o %t/dep.cir
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/caller.c -o %t/caller.cir
+// RUN: cir-opt %t/caller.cir --cir-import-index="index=%t/index.json module=caller cir-dir=%t stats=%t/import.json" -o %t/imported.cir
+// RUN: FileCheck %s --check-prefix=IMPORT --input-file=%t/imported.cir
+// RUN: FileCheck %s --check-prefix=STATS --input-file=%t/import.json
+// RUN: cir-opt %t/imported.cir --inline --symbol-dce -o %t/inlined.cir
+// RUN: FileCheck %s --check-prefix=INLINE --implicit-check-not=@__cir_import_dep_foo --input-file=%t/inlined.cir
+
+// The import pass clones `foo`, `bar` and their file-static `bias`, renames
+// both functions and the global, rewrites the get_global inside the clones,
+// and redirects the call sites. The inliner removes `foo` but must respect
+// the source-level noinline on `bar`; the renamed global survives.
+
+// IMPORT: cir.call @__cir_import_dep_foo(
+// IMPORT: cir.call @__cir_import_dep_bar(
+// IMPORT: cir.global {{.*}}@__cir_import_dep_bias
+// IMPORT-DAG: cir.func {{.*}}@__cir_import_dep_foo(
+// IMPORT-DAG: cir.func no_inline {{.*}}@__cir_import_dep_bar(
+// IMPORT: cir.get_global @__cir_import_dep_bias
+
+// INLINE: cir.func {{.*}}@call_foo(
+// INLINE-NOT: cir.call @__cir_import_dep_foo
+// INLINE: %[[BIAS:.*]] = cir.get_global @__cir_import_dep_bias
+// INLINE: %[[VALUE:.*]] = cir.load {{.*}}%[[BIAS]]
+// INLINE: cir.add {{.*}}%[[VALUE]]
+// INLINE: cir.func {{.*}}@call_bar(
+// INLINE: cir.call @__cir_import_dep_bar(
+// INLINE: cir.global {{.*}}@__cir_import_dep_bias
+// INLINE: cir.func no_inline {{.*}}@__cir_import_dep_bar(
+
+// STATS: "counts": {
+// STATS: "functions": 2,
+// STATS: "globals": 1,
+// STATS: "declarations": 0,
+// STATS: "redirected_calls": 2,
+// STATS: "skipped": 0
+
+//--- dep.c
+static int bias = 2;
+
+int foo(int x) { return x + bias; }
+
+__attribute__((noinline)) int bar(int x) { return x - bias; }
+
+//--- caller.c
+extern int foo(int);
+extern int bar(int);
+
+int call_foo(int x) { return foo(x); }
+int call_bar(int x) { return bar(x); }
+
+//--- index.json
+{
+  "schema": "cir-lto-index",
+  "schema_version": 1,
+  "plans": [
+    {
+      "module": "caller.summary.json",
+      "import_candidates": [
+        {
+          "caller": "call_foo",
+          "callee": "foo",
+          "callee_module": "dep.summary.json",
+          "ops": 10,
+          "loops": 0,
+          "linkage": "external",
+          "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>",
+          "scc_rank": 0
+        },
+        {
+          "caller": "call_bar",
+          "callee": "bar",
+          "callee_module": "dep.summary.json",
+          "ops": 10,
+          "loops": 0,
+          "linkage": "external",
+          "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>",
+          "scc_rank": 0
+        }
+      ]
+    }
+  ]
+}

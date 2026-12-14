@@ -1,0 +1,266 @@
+// RUN: split-file %s %t
+// RUN: not cir-lto-index %t/triple_a.summary.json %t/triple_b.summary.json -o %t/triple.json 2>&1 | FileCheck %s --check-prefix=ABI
+// RUN: not cir-lto-index %t/layout_a.summary.json %t/layout_b.summary.json -o %t/layout.json 2>&1 | FileCheck %s --check-prefix=LAYOUT
+// RUN: cir-lto-index %t/strong.summary.json %t/weak.summary.json -o %t/weak.json
+// RUN: FileCheck %s --check-prefix=WEAK --input-file=%t/weak.json
+// RUN: not cir-lto-index %t/dup_a.summary.json %t/dup_b.summary.json -o %t/dup.json 2>&1 | FileCheck %s --check-prefix=DUP
+// RUN: cir-lto-index %t/hidden.summary.json -o %t/hidden.json
+// RUN: FileCheck %s --check-prefix=HIDDEN --input-file=%t/hidden.json
+
+// ABI mismatch is rejected before any symbol resolution.
+// ABI: ABI mismatch: triple 'aarch64-unknown-linux-gnu'
+// LAYOUT: ABI mismatch: record layout for 'Pair' differs
+
+// A strong definition prevails over a weak one.
+// WEAK: "name": "foo"
+// WEAK: "strong_definitions": 1
+// WEAK: "weak_definitions": 1
+// WEAK: "prevailing_definition": "strong"
+// WEAK: "multiple_definitions": false
+
+// Two strong definitions are an error.
+// DUP: multiple strong definitions of 'foo'
+
+// Hidden symbols with a unique definition are internalization candidates.
+// HIDDEN: "name": "hidden_fn"
+// HIDDEN: "linkage": "external"
+// HIDDEN: "visibility": "hidden"
+// HIDDEN: "prevailing_definition": "hidden"
+// HIDDEN: "internalize": [
+// HIDDEN-NEXT: {
+// HIDDEN: "name": "hidden_fn",
+// HIDDEN: "kind": "function"
+// HIDDEN: "name": "hidden_global",
+// HIDDEN: "kind": "global"
+
+//--- triple_a.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "triple_a",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [],
+  "globals": [],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- triple_b.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "triple_b",
+  "triple": "aarch64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [],
+  "globals": [],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- layout_a.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "layout_a",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [],
+  "globals": [],
+  "types": [
+    {
+      "id": "t0",
+      "kind": "struct",
+      "name": "Pair",
+      "incomplete": false,
+      "packed": false,
+      "padded": false,
+      "is_class": false,
+      "members": ["t1", "t1"],
+      "member_kinds": ["data", "data"],
+      "layout": {"record_align": 8, "unadjusted_align": 8}
+    }
+  ],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- layout_b.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "layout_b",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [],
+  "globals": [],
+  "types": [
+    {
+      "id": "t0",
+      "kind": "struct",
+      "name": "Pair",
+      "incomplete": false,
+      "packed": false,
+      "padded": false,
+      "is_class": false,
+      "members": ["t1", "t1"],
+      "member_kinds": ["data", "data"],
+      "layout": {"record_align": 4, "unadjusted_align": 4}
+    }
+  ],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- strong.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "strong",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {
+      "name": "foo",
+      "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>",
+      "linkage": "external",
+      "visibility": "default",
+      "is_declaration": false,
+      "address_taken": false,
+      "ops": 5,
+      "loops": 0
+    }
+  ],
+  "globals": [],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- weak.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "weak",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {
+      "name": "foo",
+      "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>",
+      "linkage": "weak",
+      "visibility": "default",
+      "is_declaration": false,
+      "address_taken": false,
+      "ops": 5,
+      "loops": 0
+    }
+  ],
+  "globals": [],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- dup_a.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "dup_a",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {
+      "name": "foo",
+      "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>",
+      "linkage": "external",
+      "visibility": "default",
+      "is_declaration": false,
+      "address_taken": false,
+      "ops": 5,
+      "loops": 0
+    }
+  ],
+  "globals": [],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- dup_b.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "dup_b",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {
+      "name": "foo",
+      "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>",
+      "linkage": "external",
+      "visibility": "default",
+      "is_declaration": false,
+      "address_taken": false,
+      "ops": 5,
+      "loops": 0
+    }
+  ],
+  "globals": [],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- hidden.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "hidden",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {
+      "name": "hidden_fn",
+      "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>",
+      "linkage": "external",
+      "visibility": "hidden",
+      "is_declaration": false,
+      "address_taken": false,
+      "ops": 5,
+      "loops": 0
+    }
+  ],
+  "globals": [
+    {
+      "name": "hidden_global",
+      "linkage": "external",
+      "visibility": "hidden",
+      "constant": false,
+      "has_initializer": true,
+      "is_declaration": false,
+      "address_taken": false,
+      "written": false,
+      "escaped": false,
+      "function_targets_exact": false,
+      "function_targets": []
+    }
+  ],
+  "call_graph": {"direct": [], "indirect": []}
+}

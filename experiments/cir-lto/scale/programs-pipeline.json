@@ -1,0 +1,57 @@
+{
+  "schema": "cir-lto-scale-programs",
+  "schema_version": 1,
+  "default_bench_dir": "/home/medicalwealth/clangir-research/benchmarks",
+  "programs": [
+    {
+      "name": "call_pipeline",
+      "description": "Four tiny cross-TU stages called through a 1B-iteration pipeline (6 TUs)",
+      "root": "call-pipeline",
+      "sources": [
+        "main.c",
+        "engine.c",
+        "stage1.c",
+        "stage2.c",
+        "stage3.c",
+        "stage4.c"
+      ],
+      "include_dirs": [],
+      "cflags": [],
+      "link_flags": [],
+      "run_args": [
+        "1000000000"
+      ],
+      "run_repeats": 9,
+      "timeout": 300,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    },
+    {
+      "name": "call_pipeline_medium",
+      "description": "Four medium-size hash stages split across TUs (6 TUs, 1.3x native-LTO headroom)",
+      "root": "call-pipeline-medium",
+      "sources": [
+        "main.c",
+        "engine.c",
+        "stage1.c",
+        "stage2.c",
+        "stage3.c",
+        "stage4.c"
+      ],
+      "include_dirs": [],
+      "cflags": [],
+      "link_flags": [],
+      "run_args": [
+        "500000000"
+      ],
+      "run_repeats": 9,
+      "timeout": 300,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    }
+  ]
+}

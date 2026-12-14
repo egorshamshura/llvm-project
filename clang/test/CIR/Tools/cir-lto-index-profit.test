@@ -1,0 +1,85 @@
+// RUN: split-file %s %t
+// RUN: cir-lto-index --inline-threshold=40 --hot-inline-threshold=400 --hot-closure-budget=1000 --import-mode=profit --import-max-closure-ops=200 --import-min-calls=1000 --profile=%t/profile.json %t/caller.summary.json %t/dep.summary.json -o %t/profit.json
+// RUN: FileCheck %s --input-file=%t/profit.json
+// RUN: cir-lto-index --inline-threshold=40 --hot-inline-threshold=400 --hot-closure-budget=1000 --import-mode=all --profile=%t/profile.json %t/caller.summary.json %t/dep.summary.json -o %t/all.json
+// RUN: FileCheck %s --input-file=%t/all.json --check-prefix=ALL
+
+// Profit mode accepts a hot, small-closure root, rejects a hot root whose
+// closure is too large, and rejects a cold root even when it is small.
+
+// CHECK: "import_mode": "profit"
+// CHECK: "import_candidates": [
+// CHECK: "callee": "foo"
+// CHECK: "callee": "tiny"
+// CHECK-NOT: "callee": "big"
+// CHECK-NOT: "callee": "cold"
+// CHECK: "import_rejections": [
+// CHECK: "callee": "big"
+// CHECK: "reason": "profit_closure"
+// CHECK: "callee": "cold"
+// CHECK: "reason": "profit_cold"
+
+// ALL: "import_mode": "all"
+// ALL: "import_candidates": [
+// ALL-DAG: "callee": "foo"
+// ALL-DAG: "callee": "big"
+// ALL-DAG: "callee": "tiny"
+// ALL-DAG: "callee": "cold"
+
+//--- caller.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "caller",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {"name": "call_foo", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0},
+    {"name": "call_tiny", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0},
+    {"name": "call_big", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0},
+    {"name": "call_cold", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0}
+  ],
+  "globals": [],
+  "call_graph": {
+    "direct": [
+      {"caller": "call_foo", "callee": "foo", "kind": "defined"},
+      {"caller": "call_tiny", "callee": "tiny", "kind": "defined"},
+      {"caller": "call_big", "callee": "big", "kind": "defined"},
+      {"caller": "call_cold", "callee": "cold", "kind": "defined"}
+    ],
+    "indirect": []
+  }
+}
+
+//--- dep.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "dep",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {"name": "foo", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 10, "loops": 0},
+    {"name": "tiny", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0},
+    {"name": "big", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 300, "loops": 0},
+    {"name": "cold", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 10, "loops": 0}
+  ],
+  "globals": [],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- profile.json
+{
+  "functions": {
+    "foo": 5000,
+    "tiny": 2000,
+    "big": 5000,
+    "cold": 1
+  }
+}

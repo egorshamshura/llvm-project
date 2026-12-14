@@ -1,0 +1,121 @@
+{
+  "schema": "cir-lto-scale-programs",
+  "schema_version": 1,
+  "default_bench_dir": "/home/medicalwealth/clangir-research/benchmarks/mibench",
+  "programs": [
+    {
+      "name": "basicmath_large",
+      "description": "MiBench automotive/basicmath, large fixed workload (4 TUs)",
+      "root": "automotive/basicmath",
+      "sources": [
+        "basicmath_large.c",
+        "cubic.c",
+        "isqrt.c",
+        "rad2deg.c"
+      ],
+      "cflags": [
+        "-include",
+        "stdio.h",
+        "-include",
+        "string.h"
+      ],
+      "link_flags": [
+        "-lm"
+      ],
+      "run_args": [],
+      "run_repeats": 3,
+      "timeout": 120,
+      "normalize": [],
+      "compare": {
+        "mode": "numeric",
+        "abs_tol": 1e-06,
+        "rel_tol": 1e-05
+      }
+    },
+    {
+      "name": "fft",
+      "description": "MiBench telecomm/FFT, 8 waves of length 32768 (3 TUs)",
+      "root": "telecomm/FFT",
+      "sources": [
+        "main.c",
+        "fftmisc.c",
+        "fourierf.c"
+      ],
+      "cflags": [
+        "-include",
+        "string.h",
+        "-include",
+        "fourier.h"
+      ],
+      "link_flags": [
+        "-lm"
+      ],
+      "run_args": [
+        "8",
+        "32768"
+      ],
+      "run_repeats": 5,
+      "timeout": 120,
+      "normalize": [],
+      "compare": {
+        "mode": "numeric",
+        "abs_tol": 1e-05,
+        "rel_tol": 1e-05
+      }
+    },
+    {
+      "name": "blowfish_bftest",
+      "description": "MiBench security/blowfish test vectors (7 TUs)",
+      "root": "security/blowfish",
+      "sources": [
+        "bftest.c",
+        "bf_skey.c",
+        "bf_ecb.c",
+        "bf_enc.c",
+        "bf_cbc.c",
+        "bf_cfb64.c",
+        "bf_ofb64.c"
+      ],
+      "cflags": [
+        "-std=gnu89"
+      ],
+      "link_flags": [],
+      "run_args": [],
+      "run_repeats": 3,
+      "timeout": 120,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    },
+    {
+      "name": "bitcount",
+      "description": "MiBench automotive/bitcount, cross-TU function-pointer table (8 TUs)",
+      "root": "automotive/bitcount",
+      "sources": [
+        "bitcnts.c",
+        "bitcnt_1.c",
+        "bitcnt_2.c",
+        "bitcnt_3.c",
+        "bitcnt_4.c",
+        "bitfiles.c",
+        "bitstrng.c",
+        "bstr_i.c"
+      ],
+      "cflags": [],
+      "link_flags": [],
+      "run_args": [
+        "5000000"
+      ],
+      "run_repeats": 3,
+      "timeout": 120,
+      "normalize": [
+        "clock_time",
+        "best_worst"
+      ],
+      "compare": {
+        "mode": "exact"
+      }
+    }
+  ]
+}

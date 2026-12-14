@@ -1,0 +1,413 @@
+{
+  "schema": "cir-experiment-corpus",
+  "version": 1,
+  "description": "30 C functions in 5 translation units exercising CIR per-TU summaries, cross-module function-pointer tables, direct-call resolution and the bottleneck report.",
+  "triple": "x86_64-unknown-linux-gnu",
+  "inline_threshold": 40,
+  "modules": [
+    {
+      "source": "arith.c",
+      "functions": [
+        "add",
+        "sub",
+        "mul",
+        "local_table_dispatch",
+        "chooser_dispatch",
+        "arith_wrapper"
+      ]
+    },
+    {
+      "source": "tables.c",
+      "functions": [
+        "dispatch_exported",
+        "dispatch_struct",
+        "dispatch_via_local_copy",
+        "pick_op",
+        "dispatch_local_static",
+        "tables_driver"
+      ]
+    },
+    {
+      "source": "callbacks.c",
+      "functions": [
+        "id",
+        "neg",
+        "apply_unary",
+        "local_callback",
+        "callback_table_local",
+        "make_unary"
+      ]
+    },
+    {
+      "source": "support.c",
+      "functions": [
+        "foo_small",
+        "foo_large",
+        "foo_addr",
+        "support_dispatch",
+        "support_apply_direct",
+        "support_local_ptr"
+      ]
+    },
+    {
+      "source": "app.c",
+      "functions": [
+        "app_table_dispatch",
+        "app_call_small",
+        "app_call_large",
+        "app_addr_taken",
+        "app_make_unary",
+        "app_apply_unary"
+      ]
+    }
+  ],
+  "direct_calls": [
+    {
+      "caller": "arith_wrapper",
+      "callee": "add"
+    },
+    {
+      "caller": "arith_wrapper",
+      "callee": "sub"
+    },
+    {
+      "caller": "tables_driver",
+      "callee": "dispatch_exported"
+    },
+    {
+      "caller": "tables_driver",
+      "callee": "dispatch_struct"
+    },
+    {
+      "caller": "tables_driver",
+      "callee": "dispatch_via_local_copy"
+    },
+    {
+      "caller": "tables_driver",
+      "callee": "dispatch_local_static"
+    },
+    {
+      "caller": "support_apply_direct",
+      "callee": "foo_small"
+    },
+    {
+      "caller": "support_apply_direct",
+      "callee": "foo_large"
+    },
+    {
+      "caller": "support_apply_direct",
+      "callee": "ext_clamp"
+    },
+    {
+      "caller": "app_call_small",
+      "callee": "foo_small"
+    },
+    {
+      "caller": "app_call_large",
+      "callee": "foo_large"
+    },
+    {
+      "caller": "app_addr_taken",
+      "callee": "foo_addr"
+    },
+    {
+      "caller": "app_make_unary",
+      "callee": "make_unary"
+    },
+    {
+      "caller": "app_apply_unary",
+      "callee": "apply_unary"
+    }
+  ],
+  "indirect_calls": [
+    {
+      "caller": "local_table_dispatch",
+      "module": "arith.c",
+      "summary_resolved": true,
+      "targets": [
+        "add",
+        "mul",
+        "sub"
+      ],
+      "index_resolution": "within_module",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "chooser_dispatch",
+      "module": "arith.c",
+      "summary_resolved": true,
+      "targets": [
+        "add",
+        "sub"
+      ],
+      "index_resolution": "within_module",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "dispatch_exported",
+      "module": "tables.c",
+      "summary_resolved": true,
+      "targets": [
+        "add",
+        "sub"
+      ],
+      "index_resolution": "cross_module_target",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "dispatch_struct",
+      "module": "tables.c",
+      "summary_resolved": true,
+      "targets": [
+        "mul",
+        "sub"
+      ],
+      "index_resolution": "cross_module_target",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "dispatch_via_local_copy",
+      "module": "tables.c",
+      "summary_resolved": true,
+      "targets": [
+        "add",
+        "sub"
+      ],
+      "index_resolution": "cross_module_target",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "dispatch_local_static",
+      "module": "tables.c",
+      "summary_resolved": true,
+      "targets": [
+        "add",
+        "mul"
+      ],
+      "index_resolution": "cross_module_target",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "apply_unary",
+      "module": "callbacks.c",
+      "summary_resolved": false,
+      "targets": [],
+      "index_resolution": "unresolved",
+      "newly_resolved": false,
+      "targets_exact": false
+    },
+    {
+      "caller": "callback_table_local",
+      "module": "callbacks.c",
+      "summary_resolved": true,
+      "targets": [
+        "id",
+        "neg"
+      ],
+      "index_resolution": "within_module",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "local_callback",
+      "module": "callbacks.c",
+      "summary_resolved": true,
+      "targets": [
+        "id",
+        "neg"
+      ],
+      "index_resolution": "within_module",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "support_dispatch",
+      "module": "support.c",
+      "summary_resolved": false,
+      "targets": [],
+      "index_resolution": "unresolved",
+      "newly_resolved": false,
+      "targets_exact": false
+    },
+    {
+      "caller": "support_local_ptr",
+      "module": "support.c",
+      "summary_resolved": true,
+      "targets": [
+        "add"
+      ],
+      "index_resolution": "cross_module_target",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "app_addr_taken",
+      "module": "app.c",
+      "summary_resolved": true,
+      "targets": [
+        "foo_addr"
+      ],
+      "index_resolution": "cross_module_target",
+      "newly_resolved": false,
+      "targets_exact": true
+    },
+    {
+      "caller": "app_make_unary",
+      "module": "app.c",
+      "summary_resolved": false,
+      "targets": [],
+      "index_resolution": "unresolved",
+      "newly_resolved": false,
+      "targets_exact": false
+    },
+    {
+      "caller": "app_table_dispatch",
+      "module": "app.c",
+      "summary_resolved": false,
+      "targets": [
+        "add",
+        "sub"
+      ],
+      "index_resolution": "cross_module_global",
+      "newly_resolved": true,
+      "targets_exact": true
+    }
+  ],
+  "expectations": {
+    "modules": 5,
+    "defined_functions": 30,
+    "direct_edges": 14,
+    "indirect_edges": 14,
+    "summary_resolved": 10,
+    "summary_unresolved": 4,
+    "index_resolved": 11,
+    "index_unresolved": 3,
+    "newly_resolved": 1,
+    "resolution_counts": {
+      "within_module": 4,
+      "cross_module_target": 6,
+      "cross_module_global": 1,
+      "unresolved": 3
+    },
+    "direct_kind_counts": {
+      "intra_module": 8,
+      "cross_module_defined": 5,
+      "external_unresolved": 1
+    },
+    "inline_candidates": [
+      "apply_unary",
+      "foo_small",
+      "make_unary"
+    ],
+    "external_calls_per_tu": 6,
+    "points_to_loads": 18,
+    "points_to_unknown": 18,
+    "natural_functions_with_bottlenecks": 20,
+    "index_exact": 10,
+    "index_not_exact": 4,
+    "apply": {
+      "transformed_direct": 2,
+      "transformed_guarded": 9,
+      "transformed_total": 11,
+      "skipped_unresolved": 3
+    }
+  },
+  "bottleneck": {
+    "natural": {
+      "large_function_ops": 1000,
+      "max_function_ops": 5000,
+      "defined_functions": 30,
+      "functions_with_bottlenecks": 20,
+      "analysis_limited_functions": 0,
+      "indirect_calls": 14,
+      "unresolved_indirect_calls": 4,
+      "external_calls": 6,
+      "points_to_loads": 18,
+      "points_to_unknown": 18,
+      "points_to_concrete": 0
+    },
+    "large_stress": {
+      "large_function_ops": 1,
+      "functions_with_bottlenecks": 30,
+      "functions_with_large_function": 30
+    },
+    "analysis_limit_stress": {
+      "max_function_ops": 1,
+      "analysis_limited_functions": 30,
+      "points_to_loads": 0
+    }
+  },
+  "program": {
+    "source": "program/main.c",
+    "expected_stdout": "2594305678"
+  },
+  "import": {
+    "functions": [
+      {
+        "name": "foo_small",
+        "module": "support"
+      },
+      {
+        "name": "make_unary",
+        "module": "callbacks"
+      },
+      {
+        "name": "apply_unary",
+        "module": "callbacks"
+      }
+    ],
+    "globals": [
+      {
+        "name": "small_bias",
+        "module": "support"
+      }
+    ],
+    "declarations": [
+      "id"
+    ],
+    "redirected_calls": 3,
+    "skipped": 0,
+    "module": "app.c",
+    "post_resolved_indirect": [
+      {
+        "caller": "app_apply_unary",
+        "targets": [
+          "neg"
+        ]
+      }
+    ]
+  },
+  "post_apply": {
+    "caller": "app_apply_unary",
+    "target": "neg",
+    "index_resolved": 1,
+    "transformed": 1,
+    "remaining_unresolved": [
+      "app_make_unary"
+    ]
+  },
+  "linkage": {
+    "weak_function": "mul",
+    "weak_module": "arith.c",
+    "internalize_module": "support.c",
+    "internalize": [
+      {
+        "name": "support_dispatch",
+        "kind": "function"
+      },
+      {
+        "name": "support_slot",
+        "kind": "global"
+      }
+    ],
+    "internalize_excluded": [
+      "foo_large"
+    ]
+  }
+}

@@ -1,0 +1,69 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/input.cpp -o %t/input.cir
+// RUN: cir-opt %t/input.cir --cir-apply-index="index=%t/index.json module=input stats=%t/stats.json" -o %t/out.cir
+// RUN: FileCheck %s --check-prefix=CIR --input-file=%t/out.cir
+// RUN: FileCheck %s --check-prefix=STATS --input-file=%t/stats.json
+
+// A closed-world virtual target becomes a guarded direct call with a pointer
+// bitcast for `this`; the original indirect call remains as the fallback.
+
+// CIR: %[[FN:.*]] = cir.vtable.get_virtual_fn
+// CIR: %[[TPTR:.*]] = cir.get_global @_ZN4Impl5applyEi
+// CIR: %[[TPTR2:.*]] = cir.cast bitcast %[[TPTR]]
+// CIR: %[[CMP:.*]] = cir.cmp eq %[[FN]], %[[TPTR2]]
+// CIR: cir.if %[[CMP]] {
+// CIR: %[[THIS:.*]] = cir.cast bitcast %{{.*}} : !cir.ptr<!rec_Base> -> !cir.ptr<!rec_Impl>
+// CIR: %{{.*}} = cir.call @_ZN4Impl5applyEi(%[[THIS]],
+// CIR: } else {
+// CIR: %{{.*}} = cir.call %[[FN]](
+// CIR-NOT: cir.unreachable
+
+// STATS: "kind": "promoted"
+// STATS: "counts": {
+// STATS: "promoted": 1
+
+//--- input.cpp
+class Base {
+public:
+  virtual int apply(int value) = 0;
+};
+
+class Impl : public Base {
+public:
+  int apply(int value) override;
+};
+
+int Impl::apply(int value) { return value + 1; }
+
+int dispatch(Base *base, int value) { return base->apply(value); }
+
+//--- index.json
+{
+  "schema": "cir-lto-index",
+  "schema_version": 1,
+  "plans": [
+    {
+      "module": "input.summary.json",
+      "promotion_candidates": [
+        {
+          "caller": "_Z8dispatchP4Basei",
+          "call_id": 1,
+          "virtual_record": "Base",
+          "virtual_slot": 0,
+          "promotion": true,
+          "fallback": true,
+          "targets_exact": false,
+          "targets": [
+            {
+              "module": "input.summary.json",
+              "name": "_ZN4Impl5applyEi",
+              "linkage": "external",
+              "type": "!cir.func<(!cir.ptr<!cir.struct<class \"Impl\" {data !cir.struct<class \"Base\" {data !cir.vptr}>}>>, !cir.int<s, 32>) -> !cir.int<s, 32>>"
+            }
+          ]
+        }
+      ],
+      "unresolved_indirect_calls": []
+    }
+  ]
+}

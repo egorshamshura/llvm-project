@@ -80,6 +80,165 @@ def CIRSimplify : Pass<"cir-simplify"> {
   let dependentDialects = ["cir::CIRDialect"];
 }
 
+def CIRBottleneckReport : Pass<"cir-bottleneck-report", "mlir::ModuleOp"> {
+  let summary = "Reports CIR optimization bottlenecks as JSON";
+  let description = [{
+    Scans the CIR module and reports, per function and in aggregate, the places
+    where optimization is currently blocked or where the high-level information
+    in CIR is not yet exploited.
+
+    The report is meant as the first stage of a cross-module (ThinLTO-like)
+    pipeline: it turns analysis gaps into machine-readable data that an agent
+    or a later summary/index pass can consume. Tracked bottlenecks:
+
+    - `analysis_limit`: the function is larger than the points-to analysis
+      operation limit, so the analysis gives up and every pointer is unknown.
+    - `points_to_unknown`: most loaded pointers have an unknown points-to set,
+      usually because they come from arguments, globals, malloc or calls.
+    - `unresolved_indirect_call`: an indirect `cir.call` whose targets could
+      not be resolved from typed function-pointer globals or local slots.
+    - `external_calls`: calls to declarations whose body/effects are unknown.
+    - `large_function`: the function exceeds the configured operation count.
+
+    For each indirect call, the pass tries to resolve the callee through the
+    CIR type system: `cir.get_global` of a function, constant arrays of
+    `#cir.global_view<@f>` (function-pointer tables), and local slots loaded
+    from those. This is exactly the kind of information LLVM IR loses with
+    opaque pointers, and it is the basis for cross-module devirtualization.
+  }];
+
+  let constructor = "mlir::createCIRBottleneckReportPass()";
+  let options = [
+    Option<"output", "output", "std::string", /*default=*/"\"\"",
+           "Write the JSON report to this file (empty: standard output)">,
+    Option<"maxFunctionOps", "max-function-ops", "unsigned",
+           /*default=*/"5000",
+           "Functions above this operation count exceed the CIR points-to "
+           "analysis limit">,
+    Option<"largeFunctionOps", "large-function-ops", "unsigned",
+           /*default=*/"1000",
+           "Functions above this operation count are reported as large">,
+  ];
+  let dependentDialects = ["cir::CIRDialect"];
+}
+
+def CIREmitSummary : Pass<"cir-emit-summary", "mlir::ModuleOp"> {
+  let summary = "Emits a versioned JSON summary of a CIR module";
+  let description = [{
+    Emits a schema-versioned (`cir-summary` v1) JSON summary of the module:
+    functions and their signatures, globals and their initializers, the record
+    and type table, the call graph and the targets of indirect calls.
+
+    This is the per-translation-unit half of a ThinLTO-like pipeline. A later
+    index pass reads one summary per TU, builds a cross-module call graph and
+    propagates alias/escape facts. Keeping the summary at CIR level preserves
+    information LLVM IR has already lowered away: typed pointers, record field
+    layouts, function-pointer signatures and source locations.
+  }];
+
+  let constructor = "mlir::createCIREmitSummaryPass()";
+  let options = [
+    Option<"output", "output", "std::string", /*default=*/"\"\"",
+           "Write the JSON summary to this file (empty: standard output)">
+  ];
+  let dependentDialects = ["cir::CIRDialect"];
+}
+
+def CIRApplyIndex : Pass<"cir-apply-index", "mlir::ModuleOp"> {
+  let summary = "Applies a cir-lto-index plan to this CIR module";
+  let description = [{
+    Reads the per-module plan embedded in a `cir-lto-index` JSON file and
+    rewrites resolved indirect calls whose target sets are exact.
+
+    A call with exactly one target becomes a direct `cir.call`. A call with
+    several targets becomes a chain of pointer comparisons against the
+    `cir.get_global` addresses of the targets, with direct calls in each arm.
+    When the operand is a load from an exact function-pointer array slot and
+    the index carries the slot order, the call becomes a `cir.switch` on the
+    array index instead. `max-guarded-targets` can suppress multi-target
+    rewrites that are not expected to be paired with inlining. A
+    `promotion_candidates` plan (closed-world virtual call) becomes a guarded
+    direct call with the original indirect call as the fallback. Calls whose
+    targets are not exact, or that stay unresolved, are left untouched.
+    Target declarations missing from the module are materialized from the
+    type spelling carried by the index.
+
+    This is the first stage that actually consumes the index: the analysis
+    remains in the summary/index tools, while this pass only applies decisions
+    that the index marked as safe.
+  }];
+  let constructor = "mlir::createCIRApplyIndexPass()";
+  let options = [
+    Option<"indexPath", "index", "std::string", /*default=*/"\"\"",
+           "Path to the cir-lto-index JSON file">,
+    Option<"moduleLabel", "module", "std::string", /*default=*/"\"\"",
+           "Module label in the index (for example the summary file stem)">,
+    Option<"statsPath", "stats", "std::string", /*default=*/"\"\"",
+           "Write transformation statistics to this JSON file">,
+    Option<"maxGuardedTargets", "max-guarded-targets", "unsigned",
+           /*default=*/"0",
+           "Skip multi-target devirtualization above this many targets "
+           "(0 = no limit)">,
+  ];
+  let dependentDialects = ["cir::CIRDialect"];
+}
+
+def CIRImportIndex : Pass<"cir-import-index", "mlir::ModuleOp"> {
+  let summary = "Imports functions listed in a cir-lto-index plan";
+  let description = [{
+    Reads the per-module import list embedded in a `cir-lto-index` JSON file
+    and clones the selected functions from their source CIR modules into this
+    module.
+
+    The pass computes the dependency closure of every imported function from
+    the source CIR: internal functions and globals are imported recursively
+    and renamed with an `__cir_import_<module>_` prefix, external definitions
+    are left to the linker but their declarations are materialized, and direct
+    calls in this module to an imported root are redirected to the local clone.
+    Imported functions get internal linkage and lose `no_inline`, so the MLIR
+    inliner can inline them in the same or a later pass.
+
+    Imported symbols are renamed to avoid duplicate definitions when the source
+    module is linked in as well; the source CIR files are located through
+    `cir-dir` as `<module-label>.cir`.
+  }];
+  let constructor = "mlir::createCIRImportIndexPass()";
+  let options = [
+    Option<"indexPath", "index", "std::string", /*default=*/"\"\"",
+           "Path to the cir-lto-index JSON file">,
+    Option<"moduleLabel", "module", "std::string", /*default=*/"\"\"",
+           "Module label in the index (for example the summary file stem)">,
+    Option<"cirDir", "cir-dir", "std::string", /*default=*/"\"\"",
+           "Directory containing one <module-label>.cir file per source TU">,
+    Option<"statsPath", "stats", "std::string", /*default=*/"\"\"",
+           "Write import statistics to this JSON file">,
+  ];
+  let dependentDialects = ["cir::CIRDialect"];
+}
+
+def CIRInternalizeIndex : Pass<"cir-internalize-index", "mlir::ModuleOp"> {
+  let summary = "Internalizes symbols listed in a cir-lto-index plan";
+  let description = [{
+    Reads the per-module `internalize` array from a `cir-lto-index` JSON file
+    and turns the listed functions and globals into internal symbols (internal
+    linkage, private visibility).
+
+    The index only lists hidden symbols with a unique prevailing definition
+    that are never referenced from another module and are not address-taken
+    outside their defining module, so the rewrite is safe without renaming.
+  }];
+  let constructor = "mlir::createCIRInternalizeIndexPass()";
+  let options = [
+    Option<"indexPath", "index", "std::string", /*default=*/"\"\"",
+           "Path to the cir-lto-index JSON file">,
+    Option<"moduleLabel", "module", "std::string", /*default=*/"\"\"",
+           "Module label in the index (for example the summary file stem)">,
+    Option<"statsPath", "stats", "std::string", /*default=*/"\"\"",
+           "Write internalization statistics to this JSON file">,
+  ];
+  let dependentDialects = ["cir::CIRDialect"];
+}
+
 def HoistAllocas : Pass<"cir-hoist-allocas"> {
   let summary = "Hoist allocas to the entry of the function";
   let description = [{

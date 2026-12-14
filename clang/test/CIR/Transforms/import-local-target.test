@@ -1,0 +1,41 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/a.c -o %t/a.cir
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/b.c -o %t/b.cir
+// RUN: cir-opt %t/a.cir --cir-emit-summary='output=%t/a.summary.json' -o /dev/null
+// RUN: cir-opt %t/b.cir --cir-emit-summary='output=%t/b.summary.json' -o /dev/null
+// RUN: cir-lto-index --inline-threshold=300 %t/a.summary.json %t/b.summary.json -o %t/index.json
+// RUN: cir-opt %t/b.cir --cir-import-index='index=%t/index.json module=b cir-dir=%t stats=%t/import.json' -o %t/imported.cir
+// RUN: FileCheck %s --input-file=%t/import.json
+// RUN: cir-opt %t/imported.cir --cir-flatten-cfg --inline --symbol-dce -o %t/inlined.cir
+// RUN: cir-opt %t/inlined.cir -o /dev/null
+
+// Importing a function with a local function-pointer table must pull the
+// local table and its local targets into the dependency closure.
+
+//--- a.c
+typedef int (*op_t)(int);
+
+static int helper(int x) { return x + 3; }
+static op_t table[2] = {helper, helper};
+
+int dispatch(int i, int x) { return table[i](x); }
+
+//--- b.c
+extern int dispatch(int, int);
+int call_dispatch(int i, int x) { return dispatch(i, x); }
+
+// CHECK: "imported_functions": [
+// CHECK: "name": "dispatch"
+// CHECK: "module": "a"
+// CHECK: "root": true
+// CHECK: "name": "helper"
+// CHECK: "module": "a"
+// CHECK: "root": false
+
+// CHECK: "imported_globals": [
+// CHECK: "name": "table"
+// CHECK: "module": "a"
+
+// CHECK: "redirected_calls": [
+// CHECK: "from": "dispatch"
+// CHECK: "to": "__cir_import_a_dispatch"

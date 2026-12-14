@@ -1,0 +1,81 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/input.c -o %t/input.cir
+// RUN: cir-opt %t/input.cir --cir-apply-index="index=%t/index.json module=table stats=%t/stats.json" -o %t/out.cir
+// RUN: FileCheck %s --check-prefix=CIR --input-file=%t/out.cir
+// RUN: FileCheck %s --check-prefix=STATS --input-file=%t/stats.json
+// RUN: cir-opt %t/input.cir --cir-apply-index="index=%t/index.json module=table stats=%t/limit.json max-guarded-targets=1" -o %t/limit.cir
+// RUN: FileCheck %s --check-prefix=LIMIT --input-file=%t/limit.cir
+// RUN: FileCheck %s --check-prefix=LIMIT-STATS --input-file=%t/limit.json
+
+// The exact table carries its callees in slot order, so a call through
+// table[index] becomes a switch on the index. The ordered list deliberately
+// differs from the sorted target set: slot 0 is `sub`, slot 1 is `add`.
+// A guarded-target limit leaves the call indirect.
+
+// CIR: %[[INDEX:.*]] = cir.cast integral
+// CIR: cir.switch(%[[INDEX]] : !s64i) {
+// CIR-NEXT: cir.case(equal, [#cir.int<0> : !s64i]) {
+// CIR: %{{.*}} = cir.call @sub(
+// CIR: cir.break
+// CIR: cir.case(equal, [#cir.int<1> : !s64i]) {
+// CIR: %{{.*}} = cir.call @add(
+// CIR: cir.break
+// CIR: cir.yield
+
+// STATS: "kind": "switch"
+// STATS: "counts": {
+// STATS: "switch": 1
+
+// LIMIT: %[[FN:.*]] = cir.load {{.*}} : !cir.ptr<!cir.ptr<!cir.func
+// LIMIT: cir.call %[[FN]](
+// LIMIT-NOT: cir.switch
+
+// LIMIT-STATS: "reason": "target_limit"
+// LIMIT-STATS: "switch": 0
+
+//--- input.c
+typedef int (*fn)(int);
+
+extern fn table[2];
+extern int add(int);
+extern int sub(int);
+
+int dispatch(int index, int value) { return table[index](value); }
+
+//--- index.json
+{
+  "schema": "cir-lto-index",
+  "schema_version": 1,
+  "plans": [
+    {
+      "module": "table.summary.json",
+      "resolved_indirect_calls": [
+        {
+          "caller": "dispatch",
+          "call_id": 1,
+          "targets_exact": true,
+          "ordered_global": "table",
+          "ordered_targets": [
+            "sub",
+            "add"
+          ],
+          "targets": [
+            {
+              "module": "other.summary.json",
+              "name": "add",
+              "linkage": "external",
+              "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>"
+            },
+            {
+              "module": "other.summary.json",
+              "name": "sub",
+              "linkage": "external",
+              "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>"
+            }
+          ]
+        }
+      ],
+      "unresolved_indirect_calls": []
+    }
+  ]
+}

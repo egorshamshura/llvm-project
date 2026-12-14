@@ -1,0 +1,65 @@
+// RUN: split-file %s %t
+// RUN: cir-lto-index --inline-threshold=40 --hot-inline-threshold=300 --hot-closure-budget=1000 --profile=%t/profile.json %t/caller.summary.json %t/dep.summary.json -o %t/index.json
+// RUN: FileCheck %s --input-file=%t/index.json
+
+// A hot function above the normal size cutoff becomes an import candidate;
+// a cold function is rejected even if it is within the hot cutoff.
+
+// CHECK: "profile_guided": true
+// CHECK: "inline_candidates": [
+// CHECK: "callee": "foo"
+// CHECK-NOT: "callee": "bar"
+// CHECK: "import_cold_rejected": 0
+// CHECK: "import_candidates": [
+// CHECK: "callee": "foo"
+// CHECK: "calls": 5
+// CHECK: "hot": true
+
+//--- caller.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "caller",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {"name": "call_foo", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0},
+    {"name": "call_bar", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0}
+  ],
+  "globals": [],
+  "call_graph": {
+    "direct": [
+      {"caller": "call_foo", "callee": "foo", "kind": "defined"},
+      {"caller": "call_bar", "callee": "bar", "kind": "defined"}
+    ],
+    "indirect": []
+  }
+}
+
+//--- dep.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "dep",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {"name": "foo", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 300, "loops": 0},
+    {"name": "bar", "type": "!cir.func<(!cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 300, "loops": 0}
+  ],
+  "globals": [],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- profile.json
+{
+  "functions": {
+    "foo": 5
+  }
+}

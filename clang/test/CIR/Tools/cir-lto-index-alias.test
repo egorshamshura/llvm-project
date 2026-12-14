@@ -1,0 +1,44 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/input.c -o %t/input.cir
+// RUN: cir-opt %t/input.cir --cir-emit-summary='output=%t/input.summary.json' -o /dev/null
+// RUN: cir-lto-index %t/input.summary.json -o %t/index.json
+// RUN: FileCheck %s --check-prefix=ALIAS --input-file=%t/index.json
+// RUN: %clang_cc1 -x c++ -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/inline.cpp -o %t/inline.cir
+// RUN: cir-opt %t/inline.cir --cir-emit-summary='output=%t/inline.summary.json' -o /dev/null
+// RUN: FileCheck %s --check-prefix=COMDAT --input-file=%t/inline.summary.json
+
+// Function and global aliases are recognized and never treated as bodies to
+// import. available_externally keeps a representative definition for
+// optimization but no prevailing link definition.
+
+// ALIAS: "name": "alias_fn"
+// ALIAS: "linkage": "external"
+// ALIAS: "aliasee": "target"
+// ALIAS: "is_alias": true
+// ALIAS: "name": "inl"
+// ALIAS: "linkage": "available_externally"
+// ALIAS: "available_externally_definitions": 1
+// ALIAS: "optimization_definition": "input"
+// ALIAS: "name": "gv_alias"
+// ALIAS: "aliasee": "gv"
+// ALIAS: "is_alias": true
+
+// COMDAT: "name": "_Z3inli"
+// COMDAT: "linkage": "linkonce_odr"
+// COMDAT: "comdat": ""
+
+//--- input.c
+int target(int x) { return x + 1; }
+
+int alias_fn(int x) __attribute__((alias("target")));
+
+int gv = 42;
+extern int gv_alias __attribute__((alias("gv")));
+
+inline int inl(int x) { return x + 2; }
+int use_inl(int x) { return inl(x); }
+
+//--- inline.cpp
+inline int inl(int x) { return x + 1; }
+
+int use_inl(int x) { return inl(x); }

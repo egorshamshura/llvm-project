@@ -1,0 +1,49 @@
+{
+  "schema": "cir-lto-scale-programs",
+  "schema_version": 1,
+  "default_bench_dir": "/home/medicalwealth/clangir-research/benchmarks",
+  "programs": [
+    {
+      "name": "branchy_select",
+      "description": "Nested 90/7/2/1 ternary selection in a 1B-iteration loop (2 TUs)",
+      "root": "branchy-select",
+      "sources": [
+        "main.c",
+        "branchy.c"
+      ],
+      "include_dirs": [],
+      "cflags": [],
+      "link_flags": [],
+      "run_args": [
+        "1000000000"
+      ],
+      "run_repeats": 9,
+      "timeout": 300,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    },
+    {
+      "name": "select_friendly",
+      "description": "Short-circuit logical selection in a 1B-iteration loop (2 TUs)",
+      "root": "branchy-select",
+      "sources": [
+        "main_logical.c",
+        "logical.c"
+      ],
+      "include_dirs": [],
+      "cflags": [],
+      "link_flags": [],
+      "run_args": [
+        "1000000000"
+      ],
+      "run_repeats": 9,
+      "timeout": 300,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    }
+  ]
+}

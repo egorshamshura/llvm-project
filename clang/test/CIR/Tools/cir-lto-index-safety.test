@@ -1,0 +1,91 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/a.c -o %t/a.cir
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/b.c -o %t/b.cir
+// RUN: cir-opt %t/a.cir --cir-emit-summary='output=%t/a.summary.json' -o /dev/null
+// RUN: cir-opt %t/b.cir --cir-emit-summary='output=%t/b.summary.json' -o /dev/null
+// RUN: cir-lto-index --inline-threshold=300 %t/a.summary.json %t/b.summary.json -o %t/index.json
+// RUN: FileCheck %s --input-file=%t/index.json
+
+// Import candidates must be clone-safe. Mutable module-local state is
+// transitive through local helpers; TLS, guarded statics, EH and noinline are
+// rejected. A pure address-taken function remains importable because its
+// clone never escapes and cannot duplicate state.
+
+//--- a.c
+static int counter;
+int bump(void) { return ++counter; }
+
+_Thread_local int tls_value;
+int read_tls(void) { return tls_value; }
+
+static int helper(void) { return ++counter; }
+int via_helper(void) { return helper(); }
+
+__attribute__((noinline)) int noinline_fn(int x) { return x + 5; }
+
+int simple(int x) { return x + 1; }
+
+int addr_fn(int x) { return x + 7; }
+int (*addr_ptr)(int) = addr_fn;
+
+int vararg_fn(int x, ...) { return x; }
+
+//--- b.c
+extern int bump(void);
+extern int read_tls(void);
+extern int via_helper(void);
+extern int noinline_fn(int);
+extern int simple(int);
+extern int addr_fn(int);
+extern int vararg_fn(int, ...);
+
+int use_all(int x) {
+  return bump() + read_tls() + via_helper() + noinline_fn(x) + simple(x) +
+         addr_fn(x) + vararg_fn(x, 1);
+}
+
+// CHECK: "name": "addr_fn"
+// CHECK: "address_taken": true
+// CHECK: "uses_local_state": false
+// CHECK: "no_inline": false
+
+// CHECK: "name": "bump"
+// CHECK: "uses_local_state": true
+// CHECK: "uses_tls": false
+
+// CHECK: "name": "noinline_fn"
+// CHECK: "uses_local_state": false
+// CHECK: "no_inline": true
+
+// CHECK: "name": "read_tls"
+// CHECK: "uses_tls": true
+
+// CHECK: "name": "vararg_fn"
+// CHECK: "uses_varargs": true
+
+// CHECK: "name": "via_helper"
+// CHECK: "uses_local_state": true
+
+// CHECK: "plans": [
+// CHECK: "module": "a"
+// CHECK: "module": "b"
+// CHECK: "inline_candidates": [
+// CHECK-DAG: "callee": "addr_fn"
+// CHECK-DAG: "callee": "simple"
+// CHECK: "import_budget_used":
+// CHECK: "import_candidates": [
+// CHECK: "callee": "addr_fn"
+// CHECK: "address_taken": true
+// CHECK: "callee": "simple"
+// CHECK: "address_taken": false
+// CHECK: "import_rejections": [
+// CHECK: "callee": "bump"
+// CHECK: "reason": "local_state"
+// CHECK: "callee": "noinline_fn"
+// CHECK: "reason": "no_inline"
+// CHECK: "callee": "read_tls"
+// CHECK: "reason": "tls"
+// CHECK: "callee": "vararg_fn"
+// CHECK: "reason": "varargs"
+// CHECK: "callee": "via_helper"
+// CHECK: "reason": "local_state"

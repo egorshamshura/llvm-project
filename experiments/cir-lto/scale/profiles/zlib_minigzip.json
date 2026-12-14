@@ -1,0 +1,14 @@
+{
+  "functions": {
+    "longest_match": 11318011,
+    "deflate_slow": 2544000,
+    "compress_block": 496000,
+    "fill_window": 4182000,
+    "build_tree": 1488000,
+    "deflate": 3972000,
+    "crc32": 2050000,
+    "_tr_flush_bits": 1924000,
+    "send_tree": 992000,
+    "adler32": 1000000
+  }
+}

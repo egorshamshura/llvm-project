@@ -1,0 +1,36 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/input.c -o %t/input.cir
+// RUN: cir-opt %t/input.cir --cir-internalize-index="index=%t/index.json module=input stats=%t/stats.json" -o %t/out.cir
+// RUN: FileCheck %s --check-prefix=CIR --input-file=%t/out.cir
+// RUN: FileCheck %s --check-prefix=STATS --input-file=%t/stats.json
+
+// The pass turns the indexed hidden symbols into internal/private symbols and
+// resets the CIR visibility to default, which LLVM requires for local linkage.
+
+// CIR: cir.global "private" internal {{.*}}@hidden_global
+// CIR: cir.func internal private {{.*}}@hidden_fn(
+
+// STATS: "counts": {
+// STATS: "functions": 1,
+// STATS: "globals": 1,
+// STATS: "skipped": 0
+
+//--- input.c
+__attribute__((visibility("hidden"))) int hidden_fn(int x) { return x + 1; }
+
+__attribute__((visibility("hidden"))) int hidden_global = 7;
+
+//--- index.json
+{
+  "schema": "cir-lto-index",
+  "schema_version": 1,
+  "plans": [
+    {
+      "module": "input.summary.json",
+      "internalize": [
+        {"name": "hidden_fn", "kind": "function"},
+        {"name": "hidden_global", "kind": "global"}
+      ]
+    }
+  ]
+}

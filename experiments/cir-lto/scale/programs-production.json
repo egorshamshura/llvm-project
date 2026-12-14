@@ -1,0 +1,123 @@
+{
+  "schema": "cir-lto-scale-programs",
+  "schema_version": 1,
+  "default_bench_dir": "/home/medicalwealth/clangir-research/benchmarks/production",
+  "programs": [
+    {
+      "name": "bzip2",
+      "description": "bzip2 1.0.8 compressor on a generated 32 MiB input (8 TUs)",
+      "root": "bzip2-1.0.8",
+      "sources": [
+        "blocksort.c",
+        "huffman.c",
+        "crctable.c",
+        "randtable.c",
+        "compress.c",
+        "decompress.c",
+        "bzlib.c",
+        "bzip2.c"
+      ],
+      "include_dirs": [],
+      "cflags": [],
+      "link_flags": [],
+      "generate_input": {
+        "name": "input.bin",
+        "size": 33554432,
+        "seed": 424242
+      },
+      "stdin": "input.bin",
+      "run_args": [
+        "-9"
+      ],
+      "run_repeats": 7,
+      "timeout": 180,
+      "normalize": [],
+      "compare": {
+        "mode": "bytes"
+      }
+    },
+    {
+      "name": "zlib_minigzip",
+      "description": "zlib 1.3.1 minigzip on a generated 32 MiB input (16 TUs)",
+      "root": "zlib-1.3.1",
+      "sources": [
+        "adler32.c",
+        "compress.c",
+        "crc32.c",
+        "deflate.c",
+        "gzclose.c",
+        "gzlib.c",
+        "gzread.c",
+        "gzwrite.c",
+        "infback.c",
+        "inffast.c",
+        "inflate.c",
+        "inftrees.c",
+        "trees.c",
+        "uncompr.c",
+        "zutil.c",
+        "test/minigzip.c"
+      ],
+      "include_dirs": [
+        "test"
+      ],
+      "cflags": [
+        "-DHAVE_UNISTD_H"
+      ],
+      "link_flags": [],
+      "generate_input": {
+        "name": "input.bin",
+        "size": 33554432,
+        "seed": 424242
+      },
+      "stdin": "input.bin",
+      "run_args": [],
+      "run_repeats": 7,
+      "timeout": 180,
+      "normalize": [],
+      "compare": {
+        "mode": "bytes"
+      }
+    },
+    {
+      "name": "lz4",
+      "description": "lz4 1.9.4 CLI compressor on a generated 32 MiB input (9 TUs)",
+      "root": "lz4-1.9.4",
+      "sources": [
+        "lib/lz4.c",
+        "lib/lz4hc.c",
+        "lib/lz4frame.c",
+        "lib/lz4file.c",
+        "lib/xxhash.c",
+        "programs/lz4cli.c",
+        "programs/lz4io.c",
+        "programs/datagen.c",
+        "programs/bench.c"
+      ],
+      "include_dirs": [
+        "lib",
+        "programs"
+      ],
+      "cflags": [
+        "-DXXH_NAMESPACE=LZ4_"
+      ],
+      "link_flags": [],
+      "generate_input": {
+        "name": "input.bin",
+        "size": 33554432,
+        "seed": 424242
+      },
+      "stdin": "input.bin",
+      "run_args": [
+        "-c",
+        "-9"
+      ],
+      "run_repeats": 7,
+      "timeout": 180,
+      "normalize": [],
+      "compare": {
+        "mode": "bytes"
+      }
+    }
+  ]
+}

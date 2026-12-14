@@ -1,0 +1,32 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/a.c -o %t/a.cir
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/b.c -o %t/b.cir
+// RUN: cir-opt %t/a.cir --cir-emit-summary='output=%t/a.summary.json' -o /dev/null
+// RUN: cir-opt %t/b.cir --cir-emit-summary='output=%t/b.summary.json' -o /dev/null
+// RUN: cir-lto-index --inline-threshold=300 --import-budget=20 %t/a.summary.json %t/b.summary.json -o %t/index.json
+// RUN: FileCheck %s --input-file=%t/index.json
+
+// A small wrapper can drag a large local closure into the caller. The import
+// budget must charge that closure, not just the wrapper's own operation count.
+
+//--- a.c
+static int big(int x) {
+  int y = x;
+  y += 1; y += 2; y += 3; y += 4; y += 5;
+  y += 6; y += 7; y += 8; y += 9; y += 10;
+  y += 11; y += 12; y += 13; y += 14; y += 15;
+  y += 16; y += 17; y += 18; y += 19; y += 20;
+  return y;
+}
+
+int wrapper(int x) { return big(x) + 1; }
+
+//--- b.c
+extern int wrapper(int);
+int call_wrapper(int x) { return wrapper(x); }
+
+// CHECK: "callee": "wrapper"
+// CHECK: "import_candidates": []
+// CHECK: "import_rejections": [
+// CHECK: "callee": "wrapper"
+// CHECK: "reason": "closure_budget"

@@ -1,0 +1,12 @@
+{
+  "functions": {
+    "LZ4HC_compress_generic_noDictCtx": 8000,
+    "LZ4_XXH32_update": 8000,
+    "LZ4F_compressUpdate": 8000,
+    "LZ4F_compressUpdateImpl": 8000,
+    "LZ4HC_compress_generic": 8000,
+    "LZ4_compress_HC_extStateHC_fastReset": 8000,
+    "LZ4F_compressBlockHC": 8000,
+    "LZ4_XXH32_digest": 8000
+  }
+}

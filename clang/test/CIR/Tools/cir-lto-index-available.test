@@ -1,0 +1,37 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/a.c -o %t/a.cir
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/b.c -o %t/b.cir
+// RUN: cir-opt %t/a.cir --cir-emit-summary='output=%t/a.summary.json' -o /dev/null
+// RUN: cir-opt %t/b.cir --cir-emit-summary='output=%t/b.summary.json' -o /dev/null
+// RUN: cir-lto-index --inline-threshold=300 %t/a.summary.json %t/b.summary.json -o %t/index.json
+// RUN: FileCheck %s --input-file=%t/index.json
+// RUN: cir-opt %t/b.cir --cir-import-index='index=%t/index.json module=b cir-dir=%t stats=%t/import.json' -o %t/imported.cir
+// RUN: FileCheck %s --check-prefix=IMPORT --input-file=%t/import.json
+
+// available_externally provides an optimization representative even though
+// it is not a prevailing link definition. Import can clone that body; the
+// final link still needs a real definition from somewhere else.
+
+//--- a.c
+inline int inl(int x) { return x + 2; }
+int use_inl(int x) { return inl(x); }
+
+//--- b.c
+extern int inl(int);
+int call_inl(int x) { return inl(x); }
+
+// CHECK: "name": "inl"
+// CHECK: "linkage": "available_externally"
+// CHECK: "available_externally_definitions": 1
+// CHECK: "optimization_definition": "a"
+
+// CHECK: "callee": "inl"
+// CHECK: "is_alias": false
+// CHECK: "callee_module": "a"
+// CHECK: "linkage": "available_externally"
+
+// IMPORT: "imported_functions": [
+// IMPORT: "name": "inl"
+// IMPORT: "module": "a"
+// IMPORT: "root": true
+// IMPORT: "from": "inl"

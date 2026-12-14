@@ -24,11 +24,13 @@ target_link_libraries(cir-opt
   clangCIRLoweringDirectToLLVM
   MLIRAnalysis
   MLIRCIR
+  MLIRCIRAnalysis
   MLIRCIRTransforms
   MLIRDialect
   MLIRGPUDialect
   MLIRIR
   MLIRLLVMDialect
+  MLIRLLVMIRTransforms
   MLIRMemRefDialect
   MLIROpenACCTransforms
   MLIROpenMPTransforms

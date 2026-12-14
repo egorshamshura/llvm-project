@@ -3554,7 +3554,15 @@ mlir::Value ScalarExprEmitter::VisitAbstractConditionalOperator(
       return {};
     }
 
-    return builder.createSelect(loc, condV, lhs, rhs);
+    auto select =
+        cir::SelectOp::create(builder, loc, lhs.getType(), condV, lhs, rhs);
+    // Clang's scalar ternary codegen computes a profile-counter step (a zext
+    // of the condition to i64). The value is dead without instrumentation but
+    // changes SimplifyCFG's speculation cost for a nested select arm. Mark
+    // the select so LLVM lowering preserves that IR shape.
+    select->setAttr("cir.profile_step",
+                    mlir::UnitAttr::get(builder.getContext()));
+    return select;
   }
 
   mlir::Value condV = cgf.emitOpOnBoolExpr(loc, condExpr);

@@ -1,0 +1,133 @@
+{
+  "schema": "cir-lto-scale-programs",
+  "schema_version": 1,
+  "default_bench_dir": "/home/medicalwealth/clangir-research/benchmarks",
+  "programs": [
+    {
+      "name": "dispatch_c",
+      "description": "C callback dispatch over an exact 8-target table, 200M events (5 TUs)",
+      "root": "dispatch-c",
+      "sources": [
+        "main.c",
+        "engine.c",
+        "handlers_a.c",
+        "handlers_b.c",
+        "table.c"
+      ],
+      "include_dirs": [],
+      "cflags": [],
+      "link_flags": [],
+      "run_args": [
+        "200000000"
+      ],
+      "run_repeats": 7,
+      "timeout": 300,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      },
+      "profile": "profiles/dispatch_c.json"
+    },
+    {
+      "name": "dispatch_cxx",
+      "description": "C++ virtual dispatch over four derived classes, 200M events (4 TUs)",
+      "root": "dispatch-cxx",
+      "sources": [
+        "main.cpp",
+        "engine.cpp",
+        "ops_a.cpp",
+        "ops_b.cpp"
+      ],
+      "include_dirs": [],
+      "cflags": [
+        "-fno-rtti"
+      ],
+      "link_flags": [],
+      "run_args": [
+        "200000000"
+      ],
+      "run_repeats": 7,
+      "timeout": 300,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    },
+    {
+      "name": "dispatch_cxx_iface",
+      "description": "C++ abstract interface with one implementation, 1B virtual calls (3 TUs)",
+      "root": "dispatch-cxx-iface",
+      "sources": [
+        "main.cpp",
+        "engine.cpp",
+        "scale_op.cpp"
+      ],
+      "include_dirs": [],
+      "cflags": [
+        "-fno-rtti"
+      ],
+      "link_flags": [],
+      "run_args": [
+        "1000000000"
+      ],
+      "run_repeats": 9,
+      "timeout": 300,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    },
+    {
+      "name": "dispatch_cxx_skew",
+      "description": "C++ virtual dispatch, 90/7/2/1 skewed four-class distribution, 200M calls (4 TUs)",
+      "root": "dispatch-cxx-skew",
+      "sources": [
+        "main.cpp",
+        "engine.cpp",
+        "ops_a.cpp",
+        "ops_b.cpp"
+      ],
+      "include_dirs": [],
+      "cflags": [
+        "-fno-rtti"
+      ],
+      "link_flags": [],
+      "run_args": [
+        "200000000"
+      ],
+      "run_repeats": 7,
+      "timeout": 300,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      },
+      "profile": "profiles/dispatch_cxx_skew.json"
+    },
+    {
+      "name": "dispatch_cxx_skew_ternary",
+      "description": "C++ virtual dispatch with nested ternary selection, 90/7/2/1, 200M calls (4 TUs)",
+      "root": "dispatch-cxx-skew",
+      "sources": [
+        "main.cpp",
+        "engine_ternary.cpp",
+        "ops_a.cpp",
+        "ops_b.cpp"
+      ],
+      "include_dirs": [],
+      "cflags": [
+        "-fno-rtti"
+      ],
+      "link_flags": [],
+      "run_args": [
+        "200000000"
+      ],
+      "run_repeats": 7,
+      "timeout": 300,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      },
+      "profile": "profiles/dispatch_cxx_skew.json"
+    }
+  ]
+}

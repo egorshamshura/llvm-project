@@ -1,0 +1,93 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/input.c -o %t/input.cir
+// RUN: cir-opt %t/input.cir --cir-apply-index="index=%t/index.json module=apply stats=%t/stats.json" -o %t/out.cir
+// RUN: FileCheck %s --check-prefix=CIR --input-file=%t/out.cir
+// RUN: FileCheck %s --check-prefix=STATS --input-file=%t/stats.json
+
+// The index marks both calls as exact. A single target becomes a direct call;
+// two targets become a pointer-comparison chain of direct calls. The target
+// declarations are materialized from the type spelling in the index.
+
+// CIR-DAG: cir.func private @add(
+// CIR-DAG: cir.func private @sub(
+// CIR-LABEL: cir.func {{.*}}@direct_case(
+// CIR: %[[DIRECT:.*]] = cir.call @add(
+// CIR-NOT: cir.cmp eq
+// CIR-LABEL: cir.func {{.*}}@guarded_case(
+// CIR: %[[FN:.*]] = cir.load
+// CIR: %[[ADD_PTR:.*]] = cir.get_global @add
+// CIR: %[[ADD_CMP:.*]] = cir.cmp eq %[[FN]], %[[ADD_PTR]]
+// CIR: cir.if %[[ADD_CMP]]
+// CIR: %[[ADD_RESULT:.*]] = cir.call @add(
+// CIR: cir.store %[[ADD_RESULT]],
+// CIR: %[[SUB_PTR:.*]] = cir.get_global @sub
+// CIR: %[[SUB_CMP:.*]] = cir.cmp eq %[[FN]], %[[SUB_PTR]]
+// CIR: cir.if %[[SUB_CMP]]
+// CIR: %[[SUB_RESULT:.*]] = cir.call @sub(
+// CIR: cir.store %[[SUB_RESULT]],
+// CIR: cir.unreachable
+
+// STATS: "transformed": [
+// STATS: "caller": "direct_case",
+// STATS: "kind": "direct",
+// STATS: "caller": "guarded_case",
+// STATS: "kind": "guarded",
+// STATS: "counts": {
+// STATS: "direct": 1,
+// STATS: "guarded": 1,
+// STATS: "skipped": 0
+
+//--- input.c
+typedef int (*binop)(int, int);
+
+extern int add(int, int);
+extern int sub(int, int);
+
+int direct_case(binop f, int a, int b) { return f(a, b); }
+int guarded_case(binop f, int a, int b) { return f(a, b); }
+
+//--- index.json
+{
+  "schema": "cir-lto-index",
+  "schema_version": 1,
+  "plans": [
+    {
+      "module": "apply.summary.json",
+      "resolved_indirect_calls": [
+        {
+          "caller": "direct_case",
+          "call_id": 1,
+          "targets_exact": true,
+          "targets": [
+            {
+              "module": "other.summary.json",
+              "name": "add",
+              "linkage": "external",
+              "type": "!cir.func<(!cir.int<s, 32>, !cir.int<s, 32>) -> !cir.int<s, 32>>"
+            }
+          ]
+        },
+        {
+          "caller": "guarded_case",
+          "call_id": 1,
+          "targets_exact": true,
+          "targets": [
+            {
+              "module": "other.summary.json",
+              "name": "add",
+              "linkage": "external",
+              "type": "!cir.func<(!cir.int<s, 32>, !cir.int<s, 32>) -> !cir.int<s, 32>>"
+            },
+            {
+              "module": "other.summary.json",
+              "name": "sub",
+              "linkage": "external",
+              "type": "!cir.func<(!cir.int<s, 32>, !cir.int<s, 32>) -> !cir.int<s, 32>>"
+            }
+          ]
+        }
+      ],
+      "unresolved_indirect_calls": []
+    }
+  ]
+}

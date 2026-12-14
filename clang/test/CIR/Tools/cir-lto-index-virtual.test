@@ -1,0 +1,91 @@
+// RUN: split-file %s %t
+// RUN: cir-lto-index --inline-threshold=40 --promote-virtual --max-promotion-targets=1 --profile=%t/profile.json %t/caller.summary.json %t/impl.summary.json %t/other.summary.json -o %t/index.json
+// RUN: FileCheck %s --input-file=%t/index.json
+
+// The caller has an unresolved virtual call through Base. Two unrelated
+// vtables contain a slot-0 method with the same non-this signature; the
+// profile marks Impl::apply hot, so only it is selected for promotion.
+// The call remains non-exact and keeps the indirect fallback.
+
+// CHECK: "promote_virtual": true
+// CHECK: "max_promotion_targets": 1
+// CHECK: "promotion_candidates": [
+// CHECK: "caller": "dispatch"
+// CHECK: "call_id": 1
+// CHECK: "virtual_record": "Base"
+// CHECK: "virtual_slot": 0
+// CHECK: "promotion": true
+// CHECK: "fallback": true
+// CHECK: "targets_exact": false
+// CHECK: "name": "impl_apply"
+// CHECK: "type": "!cir.func<(!cir.ptr<!cir.struct<class \"Impl\" {data !cir.vptr}>>, !cir.int<s, 32>) -> !cir.int<s, 32>>"
+// CHECK-NOT: "name": "other_apply"
+// CHECK: "unresolved_indirect_calls": [
+
+//--- caller.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "caller",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c++>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {"name": "dispatch", "type": "!cir.func<(!cir.ptr<!cir.struct<class \"Base\" {data !cir.vptr}>>, !cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0}
+  ],
+  "globals": [],
+  "call_graph": {
+    "direct": [],
+    "indirect": [
+      {"caller": "dispatch", "loc": "loc(\"vcall\")", "call_id": 1, "resolved": false, "targets_complete": false, "targets_exact": false, "virtual": true, "virtual_record": "Base", "virtual_slot": 0, "virtual_fn_type": "!cir.func<(!cir.ptr<!cir.struct<class \"Base\" {data !cir.vptr}>>, !cir.int<s, 32>) -> !cir.int<s, 32>>", "targets": [], "global_sources": [], "function_sources": []}
+    ]
+  }
+}
+
+//--- impl.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "impl",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c++>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {"name": "impl_apply", "type": "!cir.func<(!cir.ptr<!cir.struct<class \"Impl\" {data !cir.vptr}>>, !cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": true, "ops": 10, "loops": 0}
+  ],
+  "globals": [
+    {"name": "_ZTV4Impl", "type": "t0", "linkage": "external", "visibility": "default", "constant": true, "has_initializer": true, "is_declaration": false, "function_targets_exact": true, "function_targets": [], "vtable_slots": [["impl_apply"]]}
+  ],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- other.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "other",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c++>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {"name": "other_apply", "type": "!cir.func<(!cir.ptr<!cir.struct<class \"Other\" {data !cir.vptr}>>, !cir.int<s, 32>) -> !cir.int<s, 32>>", "linkage": "external", "visibility": "default", "is_declaration": false, "address_taken": true, "ops": 10, "loops": 0}
+  ],
+  "globals": [
+    {"name": "_ZTV5Other", "type": "t0", "linkage": "external", "visibility": "default", "constant": true, "has_initializer": true, "is_declaration": false, "function_targets_exact": true, "function_targets": [], "vtable_slots": [["other_apply"]]}
+  ],
+  "call_graph": {"direct": [], "indirect": []}
+}
+
+//--- profile.json
+{
+  "functions": {
+    "impl_apply": 1000,
+    "other_apply": 1
+  }
+}

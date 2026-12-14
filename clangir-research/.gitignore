@@ -1,0 +1,11 @@
+# Downloaded third-party benchmark trees and generated results are kept
+# outside the repository. The curated copy tracks the manifest and the
+# benchmarks written for this project.
+benchmarks/mibench/
+benchmarks/ptaben/
+benchmarks/polybench/
+benchmarks/tsvc/
+benchmarks/production/
+out/
+__pycache__/
+*.pyc

@@ -1,0 +1,22 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/a.c -o %t/a.cir
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/b.c -o %t/b.cir
+// RUN: cir-opt %t/a.cir --cir-emit-summary='output=%t/a.summary.json' -o /dev/null
+// RUN: cir-opt %t/b.cir --cir-emit-summary='output=%t/b.summary.json' -o /dev/null
+// RUN: cir-lto-index %t/a.summary.json %t/b.summary.json -o %t/index.json
+// RUN: FileCheck %s --input-file=%t/index.json
+
+// Anonymous record names such as "anon.0" are local to a module and must not
+// be compared across summaries as if they named the same ABI type.
+
+//--- a.c
+static struct { int x; long y; } ga;
+int a(void) { ga.x = 1; return ga.x; }
+
+//--- b.c
+static union { char c; double d; } gb;
+int b(void) { gb.c = 1; return gb.c; }
+
+// CHECK: "schema": "cir-lto-index"
+// CHECK: "abi_compatible": true
+// CHECK: "modules":

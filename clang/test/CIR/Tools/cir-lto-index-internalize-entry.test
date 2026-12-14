@@ -1,0 +1,30 @@
+// RUN: split-file %s %t
+// RUN: cir-lto-index --inline-threshold=40 %t/mod.summary.json -o %t/index.json
+// RUN: FileCheck %s --input-file=%t/index.json
+
+// Hidden `foo` is internalized, but the executable entry point `main` must
+// stay externally visible or the final link fails.
+
+// CHECK: "internalize": [
+// CHECK-NOT: "name": "main"
+// CHECK: "name": "foo"
+// CHECK-NOT: "name": "main"
+// CHECK: ]
+
+//--- mod.summary.json
+{
+  "schema": "cir-summary",
+  "schema_version": 1,
+  "module": "mod",
+  "triple": "x86_64-unknown-linux-gnu",
+  "target_abi": "",
+  "language": "#cir.lang<c>",
+  "size_type_width": 64,
+  "int_type_width": 32,
+  "functions": [
+    {"name": "main", "type": "!cir.func<() -> !cir.int<s, 32>>", "linkage": "external", "visibility": "hidden", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0},
+    {"name": "foo", "type": "!cir.func<() -> !cir.int<s, 32>>", "linkage": "external", "visibility": "hidden", "is_declaration": false, "address_taken": false, "ops": 5, "loops": 0}
+  ],
+  "globals": [],
+  "call_graph": {"direct": [], "indirect": []}
+}

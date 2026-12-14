@@ -1,0 +1,19 @@
+name	version	url	local_path	license	tier	status	role
+TSVC_2	UoB-HPC/TSVC_2	https://github.com/UoB-HPC/TSVC_2	benchmarks/tsvc	UIUC MIT-style (license.txt)	1	downloaded; 1/1 file compiles	loops, dependences, restrict, vectorization
+PolyBench/C	4.2.1	https://github.com/jonathanvdc/PolyBenchC-4.2.1	benchmarks/polybench	Ohio State University Software Distribution License	1	downloaded; 30/30 kernels compile	memory accesses, alignment, loop transforms
+PTABen (SVF Test-Suite)	master	https://github.com/SVF-tools/Test-Suite	benchmarks/ptaben	SVF AGPL-3.0 (repo has no own LICENSE)	1	downloaded; 813/849 C tests compile	aliasing, points-to, indirect calls, ground truth
+MiBench	embecosm master	https://github.com/embecosm/mibench	benchmarks/mibench	original MiBench (University of Michigan); per-program licenses, no top-level LICENSE	2	downloaded; 115/122 subset files compile	whole-program realism, indirect calls, memory
+bzip2	1.0.8	https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz	benchmarks/production/bzip2-1.0.8	bzip2 BSD-like license	2	downloaded; 8-TU CLI+lib, production suite passes	production compression, file/stdin I/O
+zlib	1.3.1	https://zlib.net/fossils/zlib-1.3.1.tar.gz	benchmarks/production/zlib-1.3.1	zlib license	2	downloaded; 16-TU minigzip, production suite passes	production compression library
+lz4	1.9.4	https://github.com/lz4/lz4/archive/refs/tags/v1.9.4.tar.gz	benchmarks/production/lz4-1.9.4	BSD-2-Clause library; GPL-2.0 CLI programs	2	downloaded; 9-TU CLI, production suite passes	production compression, benchmark mode
+Lua	5.4.7	https://www.lua.org/ftp/lua-5.4.7.tar.gz	benchmarks/production/lua-5.4.7	MIT	2	downloaded; 33-TU interpreter, heavy stress case	interpreter/VM, recursive state, varargs
+dispatch-c	1.0	local benchmark	benchmarks/dispatch-c	generated for this project	2	local; 5-TU exact 8-slot callback table, suite passes	hot cross-TU indirect dispatch, profit import, switch+jump table
+dispatch-cxx	1.0	local benchmark	benchmarks/dispatch-cxx	generated for this project	2	local; 4-TU uniform virtual dispatch, suite passes	C++ multi-target vtable promotion, guard-chain cost
+dispatch-cxx-iface	1.0	local benchmark	benchmarks/dispatch-cxx-iface	generated for this project	2	local; 3-TU single-implementation interface, suite passes	closed-world virtual promotion + inlining, ~2% win
+dispatch-cxx-skew	1.0	local benchmark	benchmarks/dispatch-cxx-skew	generated for this project	2	local; 4-TU 90/7/2/1 virtual dispatch, suite passes	profile-guided top-1 promotion, indirect predictor parity
+branchy-select	1.0	local benchmark	benchmarks/branchy-select	generated for this project	2	local; nested ternary + short-circuit loops, suite passes	select-vs-branch parity/profitability, branchy codegen
+call-pipeline	1.0	local benchmark	benchmarks/call-pipeline	generated for this project	2	local; 6-TU hot cross-module direct-call loop, suite passes	ThinLTO import/inline headroom, native-LTO comparison
+call-pipeline-medium	1.0	local benchmark	benchmarks/call-pipeline-medium	generated for this project	2	local; 6-TU medium cross-module hash stages, 1.42x native-LTO headroom	import/inline on non-trivial function bodies, native-LTO parity
+llvm-test-suite	main	https://github.com/llvm/llvm-test-suite	-	Apache-2.0 WITH LLVM-exception + per-program licenses	2	clone timed out; optional	additional MultiSource/Shootout/Bullet benchmarks
+AnghaBench	main	https://github.com/brenocfg/AnghaBench	-	per-function, inherited from source projects	3	not downloaded	scale, pattern mining, agent training
+SPEC CPU	2017/2026	https://www.spec.org/cpu2017/	-	proprietary	3	not downloaded	industrial realism (license required)

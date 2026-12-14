@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "foo_small": 50,
+    "make_unary": 20,
+    "apply_unary": 30
+  }
+}

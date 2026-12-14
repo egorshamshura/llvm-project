@@ -1,0 +1,117 @@
+{
+  "schema": "cir-experiment-rubric",
+  "version": 1,
+  "description": "Weights and grade scale for grading the CIR cross-module pipeline on the 30-function corpus. The grader instantiates the checks for each criterion; this file controls the weights and the grade thresholds.",
+  "total_points": 100,
+  "critical_failure_cap": 59.0,
+  "grade_scale": [
+    {
+      "min": 90,
+      "grade": "A",
+      "label": "excellent: cross-module pipeline behaves as specified"
+    },
+    {
+      "min": 80,
+      "grade": "B",
+      "label": "good: minor gaps in resolution or selection"
+    },
+    {
+      "min": 70,
+      "grade": "C",
+      "label": "partial: notable resolution or soundness gaps"
+    },
+    {
+      "min": 60,
+      "grade": "D",
+      "label": "weak: core cross-module behavior mostly missing"
+    },
+    {
+      "min": 0,
+      "grade": "F",
+      "label": "fail: pipeline does not run or produces invalid artifacts"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "C1",
+      "title": "Corpus builds and pipeline runs",
+      "weight": 10,
+      "critical": true,
+      "summary": "All 5 TUs compile to CIR, all summaries and reports are produced, the index runs, and exactly 30 defined functions are visible."
+    },
+    {
+      "id": "C2",
+      "title": "Per-TU summary schema and coverage",
+      "weight": 10,
+      "critical": true,
+      "summary": "Versioned schema, all 30 functions with signatures, call-graph/stat consistency, exported table targets, and the record layout table."
+    },
+    {
+      "id": "C3",
+      "title": "Per-TU indirect-call resolution",
+      "weight": 10,
+      "summary": "The 9 indirect calls that the per-TU summary is expected to resolve produce exactly the expected target sets."
+    },
+    {
+      "id": "C4",
+      "title": "Cross-module index resolution",
+      "weight": 5,
+      "summary": "The index resolves the 10 resolvable indirect calls with the expected resolution mode, target modules, target names, and newly-resolved flag."
+    },
+    {
+      "id": "C5",
+      "title": "Direct call graph and inline candidates",
+      "weight": 5,
+      "summary": "All 14 direct edges have the right kind/module, and inline candidates are exactly the small, clone-safe cross-module callees (no local mutable state, TLS, guarded static, EH or varargs; no_inline excluded)."
+    },
+    {
+      "id": "C6",
+      "title": "Soundness and negative controls",
+      "weight": 10,
+      "summary": "The 4 deliberately opaque indirect calls stay unresolved in both stages, every target has exactly one definition, and no symbol is reported as ambiguous."
+    },
+    {
+      "id": "C7",
+      "title": "Bottleneck report contract",
+      "weight": 5,
+      "summary": "Per-function flags follow the summary facts, aggregates are internally consistent, and the large-function and analysis-limit stress modes behave as configured."
+    },
+    {
+      "id": "C8",
+      "title": "Determinism",
+      "weight": 5,
+      "summary": "Re-emitting all summaries and re-running the index produces byte-identical artifacts."
+    },
+    {
+      "id": "C9",
+      "title": "Index applied to CIR",
+      "weight": 10,
+      "summary": "Exactly the 10 exact resolved calls become direct calls, guarded chains, or index switches with the planned targets; the 4 unresolved calls are left untouched."
+    },
+    {
+      "id": "C10",
+      "title": "Runtime semantics preserved",
+      "weight": 10,
+      "critical": true,
+      "summary": "Baseline and optimized executables both run, match the golden checksum, and produce identical output."
+    },
+    {
+      "id": "C11",
+      "title": "ThinLTO import and inlining",
+      "weight": 10,
+      "summary": "The 3 import candidates are cloned with dependency closure, internal symbols are renamed, external declarations are materialized, call sites are redirected, and the clones are inlined away."
+    },
+    {
+      "id": "C12",
+      "title": "Iterative re-index and post-inline devirtualization",
+      "weight": 5,
+      "summary": "Post-inline summaries expose app_apply_unary -> neg; the second index/apply turns it into a direct call while app_make_unary stays unresolved."
+    },
+    {
+      "id": "C13",
+      "title": "Linkage, ABI, internalization and reproducibility",
+      "weight": 5,
+      "summary": "Weak definitions resolve, summaries are ABI-compatible, hidden symbols are internalized exactly when safe, plans use stable module IDs, imports are profile-guided, and the per-TU cache accounts for every module."
+    }
+  ]
+}

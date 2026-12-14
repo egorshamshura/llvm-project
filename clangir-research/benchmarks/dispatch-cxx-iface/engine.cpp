@@ -1,0 +1,19 @@
+#include "iface.h"
+
+uint32_t run_iface(const Iface *obj, uint32_t iterations, uint64_t seed) {
+  uint64_t state = seed ? seed : 1;
+  uint32_t checksum = 0x243f6a88u;
+
+  for (uint32_t index = 0; index < iterations; ++index) {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+
+    uint32_t a = (uint32_t)state;
+    uint32_t b = (uint32_t)(state >> 21) ^ index;
+    checksum ^= obj->apply(a, b);
+    checksum = (checksum << 5) | (checksum >> 27);
+  }
+
+  return checksum;
+}

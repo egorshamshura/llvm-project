@@ -1,0 +1,12 @@
+{
+  "functions": {
+    "BZ2_blockSort": 38000,
+    "BZ2_compressBlock": 38000,
+    "handle_compress": 8427000,
+    "mainGtU": 44139831,
+    "add_pair_to_block": 1463772,
+    "BZ2_bzWrite": 6711,
+    "BZ2_hbMakeCodeLengths": 912,
+    "BZ2_hbAssignCodes": 228
+  }
+}

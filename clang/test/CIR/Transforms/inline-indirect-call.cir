@@ -2,7 +2,8 @@
 
 // The inliner builds a call graph, which asks every call for its callee. An
 // indirect call has to answer with its function pointer operand, not with an
-// empty callable.
+// empty callable. Direct calls are now inlined as well (CIR provides the
+// dialect inliner interface), while the indirect call stays untouched.
 
 !fty = !cir.func<(!cir.double) -> !cir.double>
 
@@ -29,4 +30,7 @@ module {
 // CHECK:         cir.return %[[R]]
 
 // CHECK-LABEL: cir.func @g(
-// CHECK:         cir.call @sq(
+// CHECK-SAME:    %[[GX:.*]]: !cir.double)
+// CHECK-NOT:     cir.call @sq(
+// CHECK:         %[[MUL:.*]] = cir.fmul %[[GX]], %[[GX]]
+// CHECK:         cir.return %[[MUL]]

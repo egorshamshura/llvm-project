@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "_ZNK5AddOp5applyEjj": 180000000,
+    "_ZNK5MulOp5applyEjj": 14000000,
+    "_ZNK5XorOp5applyEjj": 4000000,
+    "_ZNK5RotOp5applyEjj": 2000000
+  }
+}

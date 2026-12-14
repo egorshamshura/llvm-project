@@ -1,0 +1,66 @@
+// RUN: split-file %s %t
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/a.c -o %t/a.cir
+// RUN: %clang_cc1 -O2 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %t/b.c -o %t/b.cir
+// RUN: cir-opt %t/a.cir --cir-emit-summary='output=%t/a.summary.json' -o /dev/null
+// RUN: cir-opt %t/b.cir --cir-emit-summary='output=%t/b.summary.json' -o /dev/null
+// RUN: cir-lto-index --inline-threshold=300 %t/a.summary.json %t/b.summary.json -o %t/index.json
+// RUN: FileCheck %s --input-file=%t/index.json
+// RUN: cir-opt %t/b.cir --cir-apply-index='index=%t/index.json module=b stats=%t/apply.json' -o %t/applied.cir
+// RUN: FileCheck %s --check-prefix=APPLY --input-file=%t/applied.cir
+// RUN: cir-opt %t/b.cir --cir-import-index='index=%t/index.json module=b cir-dir=%t stats=%t/import.json' -o %t/imported.cir
+// RUN: FileCheck %s --check-prefix=IMPORT --input-file=%t/import.json
+
+// A direct call through an alias resolves to the aliasee body for import,
+// while the call site is redirected from the alias spelling. An indirect call
+// through a global table alias resolves the aliasee table and keeps the alias
+// function target name for devirtualization.
+
+//--- a.c
+typedef int (*op_t)(int);
+
+int target(int x) { return x + 1; }
+int alias_fn(int x) __attribute__((alias("target")));
+
+int add(int x) { return x + 2; }
+
+op_t table[2] = {alias_fn, add};
+extern op_t table_alias[2] __attribute__((alias("table")));
+
+//--- b.c
+typedef int (*op_t)(int);
+
+extern int alias_fn(int);
+extern op_t table_alias[2];
+
+int call_alias(int x) { return alias_fn(x); }
+int dispatch(int i, int x) { return table_alias[i](x); }
+
+// CHECK: "caller": "call_alias"
+// CHECK: "callee": "alias_fn"
+// CHECK: "callee_module": "a"
+// CHECK: "kind": "cross_module_defined"
+
+// CHECK: "caller": "dispatch"
+// CHECK: "targets_exact": true
+// CHECK: "resolution": "cross_module_global"
+// CHECK: "name": "add"
+// CHECK: "name": "alias_fn"
+// CHECK: "global_sources": [
+// CHECK-NEXT: "table_alias"
+
+// CHECK: "callee": "alias_fn"
+// CHECK: "import_name": "target"
+// CHECK: "aliasee": "target"
+// CHECK: "is_alias": true
+// CHECK: "callee_module": "a"
+
+// IMPORT: "imported_functions": [
+// IMPORT: "name": "target"
+// IMPORT: "module": "a"
+// IMPORT: "root": true
+// IMPORT: "redirected_calls": [
+// IMPORT: "from": "alias_fn"
+// IMPORT: "to": "__cir_import_a_target"
+
+// APPLY: cir.call @add
+// APPLY: cir.call @alias_fn
