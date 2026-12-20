@@ -45,7 +45,7 @@ experiments/cir-lto/
 ├── program/
 │   └── main.c                # deterministic runtime driver + ext_clamp
 ├── harness/
-│   ├── run_experiment.py     # compile → summary → index → apply → import/inline → re-index → run → grade
+│   ├── run_experiment.py     # clang -fclangir-lto pipeline → artifacts → run → grade
 │   └── grader.py             # rubric checks and score computation
 ├── scale/
 │   ├── programs.json         # four real MiBench programs, 22 TUs
@@ -79,7 +79,7 @@ experiments/cir-lto/.cache/   # content-addressed per-TU artifact cache
 
 ## Quick start
 
-Build `clang`, `cir-opt` and `cir-lto-index` as usual, then:
+Build `clang`, `cir-opt`, `cir-lto-index` and `cir-lto` as usual, then:
 
 ```bash
 python3 experiments/cir-lto/harness/run_experiment.py
@@ -111,19 +111,24 @@ CIR is emitted at `-O2`: CIRGen then does not mark every function
 `optnone/no_inline` as it does at `-O0`, so source-level `noinline` attributes
 survive and are respected by the inliner instead of being stripped by import.
 
-Analysis checks go through the public JSON schemas (`cir-summary` v1, bottleneck
-report, `cir-lto-index` v1), so a schema change breaks the experiment loudly
-instead of silently changing the score. The apply and runtime checks go one
-step further: the harness runs `cir-opt --cir-apply-index`, then
-`cir-opt --cir-import-index` followed by
-`--cir-flatten-cfg --inline --symbol-dce` where the index produced an import
-list, re-emits summaries, builds a second index from them, applies that plan,
-runs the CIR cleanup passes, applies the index internalization plan with
-`cir-internalize-index`, lowers the final CIR to objects, links a baseline and
-an optimized executable against the same driver, and compares their output.
-Flattening is required because the generic MLIR inliner only rewrites
-terminators of top-level blocks; real C functions often return early from
-nested `cir.scope`/`cir.if` regions.
+The scripts use the ThinLTO-style driver launch:
+
+```bash
+# Per-TU CIR (like clang -flto=thin -c)
+build/bin/clang -O2 -fclangir-lto -c corpus/app.c -o app.o
+# Full cross-module pipeline + link (like clang -flto=thin)
+build/bin/clang -O2 -fclangir-lto -fclangir-lto-import app.o ... -o prog
+```
+
+The harness compiles corpus TUs with `clang -O2 -fclangir-lto -S` (text CIR)
+for pass-level inspection, emits summaries/bottleneck reports, then runs one
+`clang -fclangir-lto` link invocation over the corpus CIR files and the native
+`main.o`. That driver invocation runs summaries, devirtualization,
+import/inlining, internalization, cleanup, object lowering and linking; the
+harness copies the resulting artifacts back into the layout above and grades
+them. Flattening (`--cir-flatten-cfg`/`--cir-goto-solver`) is required because
+the generic MLIR inliner only rewrites terminators of top-level blocks; real C
+functions often return early from nested `cir.scope`/`cir.if` regions.
 
 ## Baseline result
 

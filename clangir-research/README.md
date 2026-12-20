@@ -267,6 +267,32 @@ $CIR_LTO a.cir b.cir --out-dir out -o out/bin --import \
 `--profile=... --hot-inline-threshold=...`; для virtual promotion —
 `--promote-virtual`. Тест: `clang/test/CIR/Tools/cir-lto.c`.
 
+### `clang -fclangir-lto` — запуск как native ThinLTO
+
+Основной удобный способ запуска — флаги clang driver, аналогичные
+`clang -flto=thin`:
+
+```bash
+# компиляция каждого TU в CIR bytecode (аналог clang -flto=thin -c)
+build/bin/clang -O2 -fclangir-lto -c a.c -o a.o
+build/bin/clang -O2 -fclangir-lto -c b.c -o b.o
+# link через весь cross-module pipeline (аналог clang -flto=thin a.o b.o)
+build/bin/clang -O2 -fclangir-lto -fclangir-lto-import a.o b.o -o prog
+# или одной командой из исходников
+build/bin/clang -O2 -fclangir-lto -fclangir-lto-import a.c b.c -lm -o prog
+```
+
+Дополнительные флаги: `-fclangir-lto-profile=<file>`,
+`-fclangir-lto-out-dir=<dir>`, `-fclangir-lto-report=<file>`,
+`-fclangir-lto-jobs=<n>`, `-fclangir-lto-cache-dir=<dir>`,
+`-fclangir-lto-no-cache`, `-Xclangir-lto <arg>` (любая опция `cir-lto`).
+Компиляция `-c` даёт MLIR bytecode object; при link драйвер добавляет
+pre-link шаг `cir-lto --emit-objects-only`, подменяет CIR-входы на
+оптимизированные объекты и выполняет обычный linker job clang. Все
+include/target/language/link-флаги обрабатываются самим clang driver.
+Тесты: `clang/test/CIR/Driver/fclangir-lto.c`,
+`fclangir-lto-run.c`. На этот способ запуска переведены оба harness'а.
+
 ## Экспериментальный harness
 
 `/home/medicalwealth/llvm-project/experiments/cir-lto` — corpus из 30 функций
@@ -277,11 +303,14 @@ end-to-end harness:
 python3 /home/medicalwealth/llvm-project/experiments/cir-lto/harness/run_experiment.py
 ```
 
-Pipeline: compile → summary → index → apply → import/inline → re-summary →
-re-index → post-apply → internalize → cleanup → objects → link → run → grade.
-Поддерживаются `--profile` (profile-guided import) и per-TU content-addressed
-кэш (`--cache-dir`, `--no-cache`). Текущий результат: **100/100 (A)**,
-runtime checksum `2594305678`, полный CIR lit-suite зелёный.
+Pipeline: компиляция через `clang -fclangir-lto -S`, анализ (summaries +
+bottleneck), затем один `clang -fclangir-lto` link, который прогоняет
+summary → index → apply → import/inline → re-index → post-apply →
+internalize → cleanup → objects → link; harness копирует артефакты драйвера
+обратно в рабочую раскладку, запускает baseline/optimized и grader.
+Поддерживаются `--profile` (profile-guided import) и per-TU
+content-addressed кэш (`--cache-dir`, `--no-cache`). Текущий результат:
+**100/100 (A)**, runtime checksum `2594305678`, полный CIR lit-suite зелёный.
 
 Scale harness (`experiments/cir-lto/scale/run_scale.py`) прогоняет тот же
 pipeline на MiBench (4 программы, 22 TU), production-наборе bzip2/zlib/lz4
@@ -360,6 +389,32 @@ root даёт 3.33x `.text` при 0.96x runtime. Попутно найден и
 импортированные клоны сохраняли hidden visibility при internal linkage, из-за
 чего LLVM падал в `convertFunctionSignatures`; добавлен
 `clang/test/CIR/Transforms/import-visibility.test`.
+
+Stage 5.4 добавил native-ThinLTO-подобный запуск: `clang -fclangir-lto`
+(и `=thin`) компилирует TU в CIR bytecode и на link выполняет весь pipeline
+через pre-link `cir-lto`, подменяя CIR-входы оптимизированными объектами
+перед обычным linker job. Поддерживаются `-fclangir-lto-import`,
+`-fclangir-lto-profile=`, `-fclangir-lto-out-dir=`, `-fclangir-lto-report=`,
+`-fclangir-lto-jobs=`, `-fclangir-lto-cache-dir=`, `-fclangir-lto-no-cache`
+и `-Xclangir-lto <arg>`. `run_scale.py` и `run_experiment.py` переписаны на
+этот запуск; оба дают прежние результаты (harness 100/100 A). Новые тесты:
+`clang/test/CIR/Driver/fclangir-lto.c`, `fclangir-lto-run.c`.
+
+Stage 5.5 расширил набор бенчмарков: добавлены `adpcm`, `patricia`,
+`qsort`, `dijkstra`, `gsm`, `jpeg_cjpeg` (6 MiBench-программ, 61 TU) и
+сделаны замеры native sep / native LTO / CIR devirt / CIR import. На новых
+программах parity (native-LTO headroom ~0); import на JPEG импортирует 36
+функций, удваивает indirect edges 333→662 и растит `.text` на 24% без
+выигрыша. Также исправлен false-positive ABI mismatch для file-local typedef
+(`savable_state` в jpeg). Вывод по оптимизациям над LLVM IR: единственный
+подтверждённый CIR-специфичный runtime-выигрыш — `select/cmov` lowering на
+непредсказуемых условиях (`select_friendly` 1.14x к native IR, 1.12x к
+native LTO); cross-module import/inline даёт 1.42–2.49x к separate
+compilation, но лишь повторяет native LLVM LTO; `dispatch_c` — parity с LTO;
+C++ virtual promotion (1.02x к sep) проигрывает LLVM LTO (0.805x), где LLVM
+инлайнит `run_iface`; internalization уменьшает `.text`, но runtime neutral.
+Подробности — в `experiments/cir-lto/scale/PERFORMANCE.md` и
+`notes/implementation-progress.md` §24.
 
 Этапы 0–5 (bottleneck-report/summary/lto-index, apply/import/inliner/
 internalize, ABI/linkage/internalization, profile, module IDs, кэш, scale

@@ -1341,3 +1341,176 @@ visibility, но сохранял исходный `global_visibility = hidden`.
 - Полный CIR lit-suite после изменения import pass: **1616 тестов, 0
   неожиданных падений**.
 - Main harness: **100/100 (A)**, критических падений нет.
+
+---
+
+## 23. Stage 5.4 — native-ThinLTO-style launch: `clang -fclangir-lto`
+
+Дата: **2026-12-14**. Удобный запуск всего pipeline через clang driver
+аналогично `clang -flto=thin`, и перевод всех скриптов на него.
+
+### 23.1 Интерфейс
+
+```bash
+# per-TU CIR bytecode
+build/bin/clang -O2 -fclangir-lto -c a.c -o a.o
+build/bin/clang -O2 -fclangir-lto -c b.c -o b.o
+# link через весь cross-module pipeline
+build/bin/clang -O2 -fclangir-lto -fclangir-lto-import a.o b.o -o prog
+# или одной командой из исходников
+build/bin/clang -O2 -fclangir-lto -fclangir-lto-import a.c b.c -lm -o prog
+```
+
+Опции (Options.td): `-fclangir-lto`, `-fclangir-lto=thin`,
+`-fclangir-lto-import`, `-fclangir-lto-profile=`, `-fclangir-lto-out-dir=`,
+`-fclangir-lto-report=`, `-fclangir-lto-jobs=`,
+`-fclangir-lto-cache-dir=`, `-fclangir-lto-no-cache`,
+`-Xclangir-lto <arg>`. Неверный `-fclangir-lto=full` диагностируется.
+
+### 23.2 Как устроено
+
+- **Compile**: `ConstructPhaseAction` для `-fclangir-lto` выпускает
+  `CompileJobAction(..., TY_CIRBC)`; `Clang.cpp` добавляет `-fclangir`;
+  cc1 получает `-emit-cir-bc`. При `-c` без `-o` выходной файл получает
+  суффикс `.o` (как native LTO).
+- **Backend/Assemble** для CIRBC/TY_CIR пропускаются — модуль уже в форме
+  для link. Входы `.cir`/`.cirbc` и `.o` с MLIR bytecode распознаются в
+  link.
+- **Link (GNU/ELF)**: `Gnu.cpp` создаёт pre-link команду
+  `cir-lto --emit-objects-only --object-output ... --out-dir ... --cleanup`,
+  передаёт clang-флаги кодегена (`--target`, `-O`, PIC/PIE, debug,
+  vectorize, stack protector, cf-protection, math/FP, exceptions/RTTI) через
+  `--clang-flag`; временные оптимизированные объекты подменяют CIR-входы в
+  обычном linker job. Compile/include/target/link-флаги остаются обычными
+  clang-флагами.
+- **`cir-lto`**: новые `--emit-objects-only`, `--object-output`, `--cleanup`,
+  `--clang-flag`; финальный объект теперь lowering'ится через `clang
+  -fclangir -c final.cir` (driver defaults, vectorize/uwtable/etc.), а не
+  через `-cc1 -emit-obj`; `--inlining-threshold=-1` означает
+  неограниченный `--inline`.
+
+### 23.3 Скрипты переписаны
+
+- `experiments/cir-lto/scale/run_scale.py`: CIR compile через
+  `clang -O2 ... -fclangir-lto -c`; pipeline+link одним
+  `clang -fclangir-lto` с `-fclangir-lto-out-dir`/`-report`; harness читает
+  артефакты драйвера (summaries/index/apply/import/internalize/final/objects)
+  и считает прежние метрики. `discover_target_flags` больше не нужен:
+  target/codegen флаги обрабатывает driver.
+- `experiments/cir-lto/harness/run_experiment.py`: компиляция через
+  `clang -O2 -fclangir-lto -S` (текстовый CIR), summary/bottleneck/determinism
+  проверки сохранены; pipeline+link идёт одним `clang -fclangir-lto` с native
+  `main.o`, после чего артефакты драйвера копируются в раскладку grader'а.
+  Результат: **100/100 (A)**, кэш на втором запуске 5/5 hits.
+- `run_native_lto.py` остаётся native-эталоном (LLVMgold.so в сборке нет,
+  `clang -flto=thin` link не работает; manual llvm-link/opt/llc сохранён).
+
+### 23.4 Проверки
+
+- Новые тесты: `clang/test/CIR/Driver/fclangir-lto.c`,
+  `fclangir-lto-run.c` (compile/link/run, import report, `=thin`, `-O0`,
+  invalid value).
+- Полный CIR lit-suite: **1618 тестов, 0 неожиданных падений**.
+- Main harness: **100/100 (A)**.
+- Scale:
+  - `call_pipeline` (3 repeats): pass, 2.46x vs native-sep;
+  - `call_pipeline_medium` (3 repeats): pass, 1.33x;
+  - `lz4` (hidden visibility): pass, 1.00x, internalized 34 funcs, text
+    198.0 KiB vs native 212.2 KiB;
+  - `dispatch_c` (profile import): pass, 1.03x;
+  - `dispatch_cxx_iface` (promote+import): pass, parity, 1 promoted site.
+- Замечание по code size: новый lowering через clang driver добавляет
+  стандартные unwind-таблицы (`.eh_frame`), поэтому CIR object text теперь
+  сравним с native (например `call_pipeline`: 709 B CIR vs 644 B native);
+  старые числа 389/432 B были меньше из-за отсутствия `.eh_frame` в
+  `-cc1 -emit-obj`.
+
+---
+
+## 24. Stage 5.5 — расширенный набор бенчмарков и вывод «CIR vs LLVM IR»
+
+Дата: **2026-12-17**. Добавлены 6 новых MiBench программ
+(`programs-mibench-extra.json`, 61 TU): `adpcm` (2 TU, 26 MiB PCM),
+`patricia` (2 TU), `qsort` (1 TU), `dijkstra` (1 TU), `gsm` (23 TU, audio) и
+`jpeg_cjpeg` (32 TU, 333 indirect calls). В `run_scale.py`/`run_native_lto.py`
+добавлена поддержка статических входных файлов (`stdin`/`input_files`
+копируются в `run/`, non-zero `expected_exit_code` учитывается в timing).
+
+### 24.1 Новые замеры
+
+Interleaved, 7 раундов, pinned CPU:
+
+| Program | TUs | native sep | native LTO | CIR devirt | CIR import | imports | CIR text |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| adpcm | 2 | 0.1059 | 0.1041 (1.017x) | 0.1058 (1.001x) | 0.1051 (1.008x) | 0 | 1586 B |
+| patricia | 2 | 0.0495 | 0.0489 (1.013x) | 0.0493 (1.004x) | 0.0497 (0.996x) | 0 | 1832 B |
+| qsort | 1 | 0.0291 | 0.0294 (0.993x) | 0.0293 (0.995x) | 0.0292 (0.999x) | 0 | 795 B |
+| dijkstra | 1 | 0.0193 | 0.0193 (1.001x) | 0.0193 (1.002x) | 0.0192 (1.005x) | 0 | 1778 B |
+| gsm | 23 | 0.0760 | 0.0752 (1.011x) | 0.0758 (1.002x) | 0.0756 (1.004x) | 2 | 60232 -> 60425 B |
+| jpeg_cjpeg | 32 | 0.0100 | 0.0102 (0.977x) | 0.0101 (0.989x) | 0.0099 (1.009x) | 36 | 96371 -> 119803 B |
+
+`jpeg_cjpeg` import: 36 функций, indirect edges 333 -> 662, `.text` +24%,
+runtime без выигрыша — over-import на callback-heavy коде. Новые MiBench
+программы в целом parity с native; native-LTO headroom ~0.
+
+Свежие контрольные замеры:
+- production (3 repeats): bzip2/zlib/lz4 1.00x к native sep; native LTO
+  0.972/1.000/1.000; CIR text 98.0/91.0/213.6 KiB vs native 99.7/90.7/217.3;
+- dispatch_c (5 repeats, profile import): 1.619 s vs native 1.619 s, LTO
+  1.619 s (1.00x; прежние 1.03x best-case были в пределах шума);
+- dispatch_cxx_iface (interleaved 1B calls): native sep 2.337, native LTO
+  **1.846** (1.266x), CIR promote+import 2.293 (1.019x vs sep, **0.805x vs
+  LTO**); LLVM LTO инлайнит `run_iface` в `main`, CIR нет;
+- select_friendly: native sep 3.273, native LTO 3.223, CIR **2.872**
+  (1.14x к sep, 1.12x к LTO); branchy_select — parity;
+- MiBench basicmath/fft/blowfish/bitcount — parity (1.00x), native LTO ~1.00;
+- Lua (3 repeats): native 1.118, LTO 1.118, CIR devirt 1.174 (0.957x к
+  native, ~5% backend slower).
+
+### 24.2 Найденный и исправленный баг ABI-проверки
+
+`jpeg_cjpeg` упал на `cir-lto-index: ABI mismatch: record layout for
+'savable_state' differs` между `jchuff.c` и `jdhuff.c`. В каждом файле
+`typedef struct {...} savable_state;` с разным layout — это file-local типы,
+а не общий ABI. `verifyModuleCompatibility` сравнивал все named records по
+имени. Исправление: `parseSummary` строит граф типов и добавляет в
+`recordLayouts` только записи, достижимые из сигнатур externally visible
+функций/глобалов. Тест `cir-lto-index-linkage.test` обновлён (Pair теперь
+в внешней сигнатуре), добавлен регрессионный тест
+`clang/test/CIR/Tools/cir-lto-index-local-record.test`. После фикса
+`jpeg_cjpeg` проходит (pass, 333 indirect calls).
+
+### 24.3 Вывод: что реально даёт прирост относительно LLVM IR
+
+1. **Единственный подтверждённый CIR-специфичный runtime-выигрыш над
+   LLVM IR/LTO — branchless lowering условий.** `select_friendly` (случайное
+   short-circuit условие) 1.14x к native LLVM IR и 1.12x к native LLVM LTO
+   за счёт `select/cmov` вместо mispredicted branches. Это выбор формы
+   lowering, а не cross-module оптимизация; на skewed ternary
+   (`branchy_select`, `dispatch_cxx_skew_ternary`) нужны branches, и после
+   `cir.profile_step` там parity.
+2. **Import/inline горячих cross-TU direct calls даёт большой выигрыш к
+   native separate LLVM IR, но лишь повторяет LLVM LTO:** `call_pipeline`
+   2.49x, `call_pipeline_medium` 1.42x к native separate; native LLVM LTO
+   соответственно ~2.43x/1.42x, CIR import ~0.998–1.03x от LTO. То есть
+   закрывается разрыв separate compilation, но преимущества над LLVM LTO нет.
+3. **Devirtualization exact table + switch + inline** доводит `dispatch_c` до
+   parity с LLVM LTO (indirect 1 -> 0, 8 handlers inline), но не быстрее;
+   без inline multi-target devirt — регрессия 0.83–0.87x.
+4. **C++ closed-world virtual promotion** даёт ~2% к separate, но native LLVM
+   LTO в `dispatch_cxx_iface` быстрее на 27% за счёт cross-TU inlining
+   `run_iface`; CIR promotion оставляет guard на каждой итерации. Кандидат
+   на доработку import/inlining политики.
+5. **Ternary `cir.profile_step`** убрал регрессию (0.70x -> parity), а не дал
+   выигрыш.
+6. **Internalization/cleanup** уменьшает `.text` (hidden production:
+   bzip2/zlib/lz4 91.5/65.1/193.8 KiB), runtime neutral — выигрыш только по
+   размеру кода.
+
+Итог: cross-module CIR-оптимизации — рабочая альтернатива ThinLTO-классу,
+которая восстанавливает потери separate compilation, но пока не превосходит
+native LLVM ThinLTO. Единственное место, где ClangIR реально быстрее LLVM IR
+на измеренном наборе, — lowering условных выражений (select/cmov против
+ветвлений), плюс сокращение кода за счёт internalization. Следующие
+CIR-специфичные направления: cost/benefit модель import (избежать JPEG/Lua
+bloat) и inlining/virtual promotion уровня LLVM LTO.

@@ -10,10 +10,15 @@ byte-identical output; only code generation and optimization differ.
   32 MiB text (`seed=424242`) on stdin.
 - Callback benchmarks: C function-pointer table and C++ virtual dispatch.
   Both run 200M deterministic events and print a checksum.
-- The CIR `-cc1` compile now receives the driver's target/codegen flags,
-  including `-fgnuc-version=4.2.1`, PIC, target CPU/features, vectorization and
-  `-faddrsig`. Without these flags the two builds do not see the same source
-  or target ABI.
+- The CIR build uses the ThinLTO-style clang driver launch:
+  `clang -O2 ... -fclangir-lto -c` per TU and one
+  `clang ... -fclangir-lto ...` link that runs the whole pipeline. The clang
+  driver forwards include, language, target, codegen and link flags
+  (`-fgnuc-version=4.2.1`, PIC, target CPU/features, vectorization,
+  `-faddrsig`, unwind tables), so both builds see the same source and target
+  ABI. Earlier measurements used a manual `clang -cc1 -emit-cir` harness;
+  runtime conclusions are unchanged, while object text is now like-for-like
+  (includes `.eh_frame` on both sides).
 - Timed binaries can be pinned with `--pin-cpu 0` to reduce WSL2 migration
   noise. WSL2 still quantizes runtimes into ~7% frequency bins, so medians can
   move by one bin between sessions. Both median and best-case (minimum) are
@@ -86,7 +91,9 @@ four tiny stages, each in its own TU, called in a 1B-iteration loop.
 Native separate compilation cannot inline the four external calls. Native LTO
 inlines them and wins 2.45x; the CIR pipeline imports all four, inlines them,
 and reaches 2.49x — about 1.03x over native LTO by median and parity at
-best-case. Imported `.text` is 389 B versus 644 B for native objects.
+best-case. Imported `.text` is 709 B versus 644 B for native separate objects
+(native LTO combined object: 817 B); the clang-driver lowering now emits the
+same standard unwind tables as native, so the comparison is like-for-like.
 
 This closes the "no runtime gain" question: the gain is real when the workload
 contains hot cross-module calls. Compression programs do not; the pipeline
@@ -302,6 +309,103 @@ but kept the source function's hidden visibility, so LLVM aborted in
 `cir-import-index` now resets `global_visibility` to default, with regression
 coverage in `clang/test/CIR/Transforms/import-visibility.test`.
 
+## Expanded benchmarks: what actually beats LLVM IR?
+
+To widen the evidence beyond the synthetic pipeline and compression benchmarks,
+six additional MiBench programs were added (`programs-mibench-extra.json`):
+`adpcm` (2 TU, 26 MiB PCM encode), `patricia` (2 TU, routing trie),
+`qsort` (1 TU, 60k vectors), `dijkstra` (1 TU), `gsm` (23 TU, audio encoding)
+and `jpeg_cjpeg` (32 TU, progressive JPEG encode, 333 indirect calls). The
+four original MiBench programs were re-measured as well. Each program was run
+through native separate compilation, the reproducible native LTO baseline,
+CIR devirt-only and CIR import; runtime values below are interleaved, pinned
+medians (7 rounds for the new suite; small programs are sub-100 ms, so ~1%
+differences are timing noise).
+
+| Program | TUs | native sep | native LTO | CIR devirt | CIR import | imports | CIR `.text` (sep -> import) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| adpcm | 2 | 0.1059 | 0.1041 (1.017x) | 0.1058 (1.001x) | 0.1051 (1.008x) | 0 | 1586 -> 1586 B |
+| patricia | 2 | 0.0495 | 0.0489 (1.013x) | 0.0493 (1.004x) | 0.0497 (0.996x) | 0 | 1832 -> 1832 B |
+| qsort | 1 | 0.0291 | 0.0294 (0.993x) | 0.0293 (0.995x) | 0.0292 (0.999x) | 0 | 795 -> 795 B |
+| dijkstra | 1 | 0.0193 | 0.0193 (1.001x) | 0.0193 (1.002x) | 0.0192 (1.005x) | 0 | 1778 -> 1778 B |
+| gsm | 23 | 0.0760 | 0.0752 (1.011x) | 0.0758 (1.002x) | 0.0756 (1.004x) | 2 | 60232 -> 60425 B |
+| jpeg_cjpeg | 32 | 0.0100 | 0.0102 (0.977x) | 0.0101 (0.989x) | 0.0099 (1.009x) | 36 | 96371 -> 119803 B |
+
+`call_pipeline`, `call_pipeline_medium`, `dispatch_c`, `dispatch_cxx_iface`,
+`select_friendly` and the production programs are summarized together with
+the fresh MiBench/devirt measurements:
+
+| Program | TUs | native sep | native LTO | CIR variant | CIR time | CIR vs sep | CIR vs LTO |
+|---|---:|---:|---:|---|---:|---:|---:|
+| call_pipeline | 6 | 4.780 | 1.972 | import+inline | 1.922 | 2.49x | ~1.03x |
+| call_pipeline_medium | 6 | 2.912 | 2.047 | import+inline | 2.051 | 1.42x | 0.998x |
+| dispatch_c | 5 | 1.619 | 1.619 | import + switch | 1.619 | 1.00x | 1.00x |
+| dispatch_cxx_iface | 3 | 2.337 | 1.846 | promote-virtual + import | 2.293 | 1.02x | 0.805x |
+| select_friendly | 2 | 3.273 | 3.223 | default | 2.872 | 1.14x | 1.12x |
+| branchy_select | 2 | 2.873 | 2.822 | default | 2.873 | 1.00x | 0.982x |
+| bzip2 | 8 | 1.721 | 1.771 | devirt-only | 1.721 | 1.00x | ~1.03x |
+| zlib_minigzip | 16 | 0.819 | 0.819 | devirt-only | 0.819 | 1.00x | 1.00x |
+| lz4 | 9 | 0.670 | 0.670 | devirt-only | 0.670 | 1.00x | 1.00x |
+| basicmath_large | 4 | 0.1681 | 0.1672 | devirt-only | 0.1681 | 1.00x | 1.00x |
+| fft | 3 | 0.0352 | 0.0338 | devirt-only | 0.0353 | 0.999x | 1.00x |
+| bitcount | 8 | 0.2179 | 0.2165 | devirt-only | 0.2178 | 1.00x | 1.00x |
+| lua | 33 | 1.118 | 1.118 | devirt-only | 1.174 | 0.957x | 0.95x |
+
+On `jpeg_cjpeg`, CIR import selected 36 functions, doubled final indirect
+calls from 333 to 662 (imported clones duplicated callback bodies) and grew
+`.text` from 96 KiB to 120 KiB with no runtime gain. `gsm` imports two small
+functions and is neutral. These are negative results for static import on
+data-processing code without native-LTO headroom, and they reinforce the need
+for a real benefit/cost model.
+
+### Which optimizations give a gain over LLVM IR?
+
+1. **Branchless conditional lowering is the only measured CIR-specific
+   runtime win over LLVM IR/LTO.** `select_friendly` (unpredictable
+   short-circuit condition) is 1.14x faster than native Clang's LLVM IR and
+   1.12x faster than native LLVM LTO (2.872 s vs 3.273 / 3.223 s). The gain
+   comes from keeping the condition as `select`/`cmov` instead of branches that
+   mispredict. It is a CIR lowering/control-flow shape choice, not a
+   cross-module ThinLTO optimization. Conversely, `branchy_select` (skewed
+   ternary) is 1.00x parity after `cir.profile_step`; the shape must depend on
+   the condition's predictability.
+2. **Cross-module direct-call import/inlining gives a large gain relative to
+   native separate LLVM IR, but only matches LLVM LTO.** `call_pipeline` is
+   2.49x and `call_pipeline_medium` 1.42x faster than native separate
+   compilation; native LLVM LTO is 2.43x / 1.42x, and CIR import is within
+   timing noise of LTO (0.998–1.03x). So this is a real gain over separate
+   LLVM IR, but not an advantage over LLVM's own ThinLTO.
+3. **Exact function-pointer devirtualization + switch + inlining reaches
+   LLVM LTO parity, not a win over it.** `dispatch_c` removes the indirect
+   call and inlines eight handlers, but fresh 5-repeat measurements are 1.00x
+   against both native separate and native LTO; earlier best-case readings of
+   ~1.03x were within WSL2 noise. Without inlining, multi-target dispatch is a
+   pessimization (0.83–0.87x, documented above).
+4. **Closed-world C++ virtual promotion is a small win over native separate
+   compilation but loses to LLVM LTO.** `dispatch_cxx_iface` is 1.02x faster
+   than native separate compilation, but LLVM LTO inlines `run_iface` across
+   TUs and is 1.27x faster (1.846 s vs CIR 2.293 s, CIR 0.805x of LTO). The
+   CIR promoted loop still checks the vtable every iteration and remains in
+   `run_iface` instead of being inlined into `main`. This is a clear gap to fix
+   in CIR's import/inlining policy before claiming a C++ advantage.
+5. **Ternary lowering (`cir.profile_step`) removes a regression, not a gain.**
+   It took `dispatch_cxx_skew_ternary` from 1.019 s (0.70x native) to 0.718 s
+   parity by preserving branches for skewed conditions.
+6. **Internalization/cleanup helps code size, not runtime.** Hidden-visibility
+   production builds internalize 17/68/34 functions and reduce `.text`
+   (bzip2/zlib/lz4 91.5/65.1/193.8 KiB in the hidden run; fresh default builds
+   are 98.0/91.0/213.6 KiB vs native 99.7/90.7/217.3 KiB) with byte-identical
+   output and 1.00x runtime.
+
+**Bottom line:** across these 20+ programs, CIR cross-module optimizations are
+an alternative implementation of ThinLTO-class wins: they recover separate-
+compilation losses on hot small cross-TU calls, but do not beat native LLVM
+LTO. The one measured place where ClangIR itself produces faster code than
+LLVM IR from Clang is conditional lowering (select/cmov vs mispredicted
+branches), plus code-size wins from internalization. The next CIR-specific
+opportunities are a real import cost model (avoid JPEG/Lua-style bloat) and
+inlining/virtual-promotion that reaches LLVM LTO's cross-TU inlining quality.
+
 ## Where the gains can come from
 
 1. **Hot cross-module direct calls are the biggest win.** The
@@ -311,10 +415,11 @@ coverage in `clang/test/CIR/Transforms/import-visibility.test`.
    same 1.42x native-LTO headroom and CIR parity when each stage has a
    non-trivial body. This is the canonical ThinLTO opportunity; compression
    programs simply do not contain it.
-2. **Hot devirtualization coupled with inlining.** C dispatch is the second
-   clear mechanism-level CIR win: exact table targets + hotness + small
-   closure → import/inline → jump table. It removes a 16% without-inlining
-   regression and reaches native LTO.
+2. **Hot devirtualization coupled with inlining.** C dispatch is a
+   mechanism-level win over CIR no-devirt: exact table targets + hotness +
+   small closure → import/inline → jump table. It removes a 16%
+   without-inlining regression and reaches native LTO parity (fresh
+   measurements: 1.00x vs native separate and LLVM LTO), not beyond it.
 3. **Do not devirtualize multi-target calls without inlining.** Every extra
    dispatch instruction on the hot path matters more than removing one
    indirect call. Single-target devirt is always safe; multi-target needs a
@@ -327,11 +432,14 @@ coverage in `clang/test/CIR/Transforms/import-visibility.test`.
 5. **Backend parity is a prerequisite.** The lz4 gap was a flag-propagation
    bug, not a missing optimization. The harness must compile CIR with the same
    language/target options as the native driver before comparing runtimes.
-6. **C++ interface devirtualization is a small but real win.** Closed-world
-   vtable promotion for a single-implementation interface gives ~2% by
-   removing a monomorphic indirect call and inlining the target. The same
-   machinery on a four-class uniform hierarchy loses 3%, so target count and
-   profile shape decide profitability.
+6. **C++ interface devirtualization is a small win over separate compilation
+   but a loss to LLVM LTO.** Closed-world vtable promotion for a
+   single-implementation interface gives ~2% by removing a monomorphic
+   indirect call and inlining the target, but LLVM LTO inlines `run_iface`
+   across TUs and is 1.27x faster (CIR 0.805x of LTO); the promoted loop still
+   checks the vtable every iteration. The same machinery on a four-class
+   uniform hierarchy loses 3%, so target count and profile shape decide
+   profitability.
 7. **Conditional lowering can dominate dispatch.** CIR used to lower a nested
    `?:` to a chain of select/cmov where native used branches; the Stage 4.7
    `cir.profile_step` fix removes a 42% gap and reaches parity. Before
@@ -340,8 +448,9 @@ coverage in `clang/test/CIR/Transforms/import-visibility.test`.
 8. **Native LTO headroom on compression is near zero.** Cross-module
    optimization alone cannot deliver large wins on memory-bound compression.
    Dispatch-heavy, callback-heavy and interpreter workloads are better probes.
-9. **Branchless lowering can be a CIR win.** On `select_friendly`, CIR's
-   select/cmov form is 1.12x faster than native's branches. Branch-vs-select
+9. **Branchless lowering is the clear CIR win over LLVM IR.** On
+   `select_friendly`, CIR's select/cmov form is 1.14x faster than native
+   separate LLVM IR and 1.12x faster than native LLVM LTO. Branch-vs-select
    is workload-dependent: nested skewed ternary wants branches, unpredictable
    short-circuit conditions want selects. A profile-guided shape choice is
    the next step.

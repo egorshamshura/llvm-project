@@ -340,26 +340,53 @@ std::optional<ModuleInfo> parseSummary(StringRef path) {
   if (std::optional<int64_t> width = root->getInteger("int_type_width"))
     module.intTypeWidth = *width;
 
+  struct SummaryType {
+    std::string kind;
+    std::string name;
+    std::string pointee;
+    std::string element;
+    std::vector<std::string> members;
+    std::vector<std::string> inputs;
+    std::vector<std::string> returns;
+    std::string recordLayout;
+    bool hasLayout = false;
+    bool incomplete = false;
+  };
+  std::map<std::string, SummaryType> summaryTypes;
   if (const json::Array *types = root->getArray("types")) {
     for (const json::Value &value : *types) {
       const json::Object *object = value.getAsObject();
       if (!object)
         continue;
-      std::string kind = getString(*object, "kind");
-      if (kind != "struct" && kind != "union" && kind != "class")
+      std::string id = getString(*object, "id");
+      if (id.empty())
         continue;
-      std::string name = getString(*object, "name");
-      // Anonymous records get per-module names such as "anon.0"; comparing
-      // them by name across modules is meaningless. Incomplete named records
-      // may legitimately have no layout in one module, so they cannot be
-      // used as an ABI equality fact either.
-      if (name.empty() || name == "<anonymous>" ||
-          StringRef(name).starts_with("anon.") ||
-          getBool(*object, "incomplete") || !object->getObject("layout"))
-        continue;
-      module.recordLayouts[name] = recordSignature(*object);
+      SummaryType info;
+      info.kind = getString(*object, "kind");
+      info.name = getString(*object, "name");
+      info.pointee = getString(*object, "pointee");
+      info.element = getString(*object, "element");
+      info.members = getStringArray(*object, "members");
+      info.inputs = getStringArray(*object, "inputs");
+      info.returns = getStringArray(*object, "returns");
+      info.hasLayout = object->getObject("layout") != nullptr;
+      info.incomplete = getBool(*object, "incomplete");
+      if (info.kind == "struct" || info.kind == "union" ||
+          info.kind == "class")
+        info.recordLayout = recordSignature(*object);
+      summaryTypes.emplace(std::move(id), std::move(info));
     }
   }
+  // Only records reachable from externally visible function signatures or
+  // globals are ABI contracts between modules. File-local typedef structs
+  // with the same name can legitimately have different layouts in different
+  // TUs (e.g. jpeg's anonymous `savable_state` typedefs).
+  auto isLocalLinkage = [](StringRef linkage) {
+    return linkage == "internal" || linkage == "private" ||
+           linkage == "cir_private" || linkage == "local";
+  };
+  std::vector<std::string> abiRoots;
+  std::vector<std::string> abiRootRecords;
 
   if (const json::Array *functions = root->getArray("functions")) {
     for (const json::Value &value : *functions) {
@@ -370,6 +397,20 @@ std::optional<ModuleInfo> parseSummary(StringRef path) {
       function.name = getString(*object, "name");
       function.type = getString(*object, "type");
       function.linkage = getString(*object, "linkage", "external");
+      if (!isLocalLinkage(function.linkage)) {
+        if (const json::Object *signature = object->getObject("signature")) {
+          const json::Array *inputs = signature->getArray("inputs");
+          if (inputs)
+            for (const json::Value &input : *inputs)
+              if (std::optional<StringRef> id = input.getAsString())
+                abiRoots.push_back(id->str());
+          const json::Array *returns = signature->getArray("returns");
+          if (returns)
+            for (const json::Value &ret : *returns)
+              if (std::optional<StringRef> id = ret.getAsString())
+                abiRoots.push_back(id->str());
+        }
+      }
       function.visibility = getString(*object, "visibility", "default");
       function.symVisibility = getString(*object, "sym_visibility");
       function.aliasee = getString(*object, "aliasee");
@@ -398,6 +439,11 @@ std::optional<ModuleInfo> parseSummary(StringRef path) {
       GlobalInfo global;
       global.name = getString(*object, "name");
       global.linkage = getString(*object, "linkage", "external");
+      if (!isLocalLinkage(global.linkage)) {
+        std::string typeId = getString(*object, "type");
+        if (!typeId.empty())
+          abiRoots.push_back(typeId);
+      }
       global.visibility = getString(*object, "visibility", "default");
       global.symVisibility = getString(*object, "sym_visibility");
       global.aliasee = getString(*object, "aliasee");
@@ -418,6 +464,42 @@ std::optional<ModuleInfo> parseSummary(StringRef path) {
           getStringArray(*object, "function_target_order");
       global.vtableSlots = getNestedStringArray(*object, "vtable_slots");
       module.globals.push_back(std::move(global));
+    }
+  }
+
+  std::set<std::string> visitedTypes;
+  while (!abiRoots.empty()) {
+    std::string id = std::move(abiRoots.back());
+    abiRoots.pop_back();
+    if (!visitedTypes.insert(id).second)
+      continue;
+    auto it = summaryTypes.find(id);
+    if (it == summaryTypes.end())
+      continue;
+    const SummaryType &info = it->second;
+    if (info.kind == "struct" || info.kind == "union" ||
+        info.kind == "class") {
+      // Anonymous records get per-module names such as "anon.0"; comparing
+      // them by name across modules is meaningless. Incomplete named records
+      // may legitimately have no layout in one module, so they cannot be
+      // used as an ABI equality fact either.
+      if (!info.name.empty() && info.name != "<anonymous>" &&
+          !StringRef(info.name).starts_with("anon.") && !info.incomplete &&
+          info.hasLayout)
+        module.recordLayouts[info.name] = info.recordLayout;
+      for (const std::string &member : info.members)
+        abiRoots.push_back(member);
+    } else if (info.kind == "pointer") {
+      if (!info.pointee.empty())
+        abiRoots.push_back(info.pointee);
+    } else if (info.kind == "array") {
+      if (!info.element.empty())
+        abiRoots.push_back(info.element);
+    } else if (info.kind == "function") {
+      for (const std::string &input : info.inputs)
+        abiRoots.push_back(input);
+      for (const std::string &ret : info.returns)
+        abiRoots.push_back(ret);
     }
   }
 

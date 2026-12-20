@@ -3,12 +3,14 @@
 
 Pipeline per run:
 
-  1. compile every corpus TU with `clang -cc1 -fclangir -emit-cir`;
+  1. compile every corpus TU with `clang -O2 -fclangir-lto -S`;
   2. emit one cir-summary JSON per TU;
   3. emit a bottleneck report per TU in three configurations
      (natural, large-function stress, analysis-limit stress);
-  4. build the cross-module index with cir-lto-index;
-  5. repeat steps 2 and 4 to measure determinism;
+  4. run the full cross-module pipeline and link the optimized binary with
+     one `clang -fclangir-lto` invocation over the corpus CIR files and the
+     native main object;
+  5. repeat summary and index emission to measure determinism;
   6. grade the artifacts with harness/grader.py against corpus/manifest.json
      and rubric.json, then write results.json and report.md.
 
@@ -610,7 +612,7 @@ def main():
                     source_path,
                     header_key,
                     file_digest(source_path),
-                    "-O2 -fclangir -emit-cir",
+                    "-O2 -fclangir-lto -S",
                 ]
             )
             cache_entry = os.path.join(
@@ -671,14 +673,13 @@ def main():
         compile_result = runner.run(
             [
                 clang,
-                "-cc1",
                 # -O2 keeps CIRGen from marking every function optnone /
                 # no_inline at -O0; source-level inline attributes survive.
                 "-O2",
-                "-triple",
-                triple,
-                "-fclangir",
-                "-emit-cir",
+                "-fno-color-diagnostics",
+                "--target=%s" % triple,
+                "-fclangir-lto",
+                "-S",
                 "-I",
                 args.corpus,
                 source_path,
@@ -747,283 +748,202 @@ def main():
                 if os.path.exists(path):
                     shutil.copyfile(path, cached_files[mode])
 
-    summary_inputs = [
-        paths["summaries"][source]
-        for source in module_sources
-        if os.path.exists(paths["summaries"][source])
-    ]
-    index_argv = (
-        [cir_lto_index, "--inline-threshold=%d" % threshold]
-        + profile_args
-        + summary_inputs
-        + ["-o", index_path]
+    # Compile the native main object, then run the whole cross-module
+    # pipeline through the new clang -fclangir-lto launch path. The driver
+    # consumes the text CIR files, lowers optimized objects and links them
+    # with the native main object in one invocation.
+    main_object = os.path.join(object_dir, "main.o")
+    main_result = runner.run(
+        [clang, "-c", "-I", args.corpus, program_path, "-o", main_object]
     )
-    index_result = runner.run(index_argv)
-    stages["index"]["index"] = stage_result(index_result)
-    index = read_json(index_path)
+    stages["optimized_main"]["main"] = stage_result(main_result)
 
+    driver_dir = os.path.join(out_dir, "driver")
+    if os.path.isdir(driver_dir):
+        shutil.rmtree(driver_dir)
+    os.makedirs(driver_dir, exist_ok=True)
+    driver_report = os.path.join(out_dir, "driver-report.json")
+    cir_inputs = [paths["cir"][source] for source in module_sources]
+    driver_command = (
+        [
+            clang,
+            "-fno-color-diagnostics",
+            "--target=%s" % triple,
+            "-fclangir-lto",
+            "-fclangir-lto-import",
+            "-fclangir-lto-out-dir=%s" % driver_dir,
+            "-fclangir-lto-report=%s" % driver_report,
+            "-Xclangir-lto",
+            "--import-mode=all",
+            "-Xclangir-lto",
+            "--inline-threshold=%d" % threshold,
+            "-Xclangir-lto",
+            "--inlining-threshold=%d" % args.inlining_threshold,
+        ]
+        + (
+            ["-fclangir-lto-profile=%s" % profile_path]
+            if profile_path
+            else []
+        )
+        + cir_inputs
+        + [main_object, "-o", paths["optimized_binary"]]
+    )
+    link_result = runner.run(driver_command)
+    stages["optimized_link"]["optimized"] = stage_result(link_result)
+
+    def driver_module_path(source, stage, suffix):
+        stem = os.path.splitext(source)[0]
+        return os.path.join(driver_dir, stem, stage, stem + suffix)
+
+    def copy_driver_artifact(src, dst):
+        if not os.path.exists(src):
+            return False
+        parent = os.path.dirname(dst)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        shutil.copyfile(src, dst)
+        return True
+
+    driver_index = os.path.join(driver_dir, "index.initial.json")
+    if os.path.exists(driver_index):
+        shutil.copyfile(driver_index, index_path)
+    driver_index_post = os.path.join(driver_dir, "index.post.json")
+    if os.path.exists(driver_index_post):
+        shutil.copyfile(driver_index_post, paths["index_post"])
+    index = read_json(index_path)
+    index_post = read_json(paths["index_post"])
+    stages["index"]["index"] = {
+        "returncode": 0 if index is not None else 1,
+        "seconds": 0.0,
+        "stdout_tail": "",
+        "stderr_tail": "",
+        "via": "clang -fclangir-lto",
+    }
+
+    summary_inputs = [
+        driver_module_path(source, "summaries/initial", ".summary.json")
+        for source in module_sources
+        if os.path.exists(
+            driver_module_path(source, "summaries/initial", ".summary.json")
+        )
+    ]
     index_repeat_result = runner.run(
-        [cir_lto_index, "--inline-threshold=%d" % threshold]
+        [
+            cir_lto_index,
+            "--inline-threshold=%d" % threshold,
+            "--import-mode=all",
+        ]
         + profile_args
         + summary_inputs
         + ["-o", index_repeat_path]
     )
     stages["index"]["index_repeat"] = stage_result(index_repeat_result)
-    determinism_index = files_equal(index_path, index_repeat_path)
+    determinism_index = (
+        os.path.exists(index_path)
+        and os.path.exists(index_repeat_path)
+        and files_equal(index_path, index_repeat_path)
+    )
 
     apply_stats = {}
-    for module in manifest["modules"]:
-        source = module["source"]
-        stem = os.path.splitext(source)[0]
-        cir_path = paths["cir"][source]
-        optimized_cir = os.path.join(optimized_dir, stem + ".cir")
-        stats_path = os.path.join(apply_dir, stem + ".json")
-        object_path = os.path.join(object_dir, stem + ".o")
-        paths["optimized"][source] = optimized_cir
-        paths["apply_stats"][source] = stats_path
-        paths["objects"][source] = object_path
-
-        if not os.path.exists(cir_path):
-            stages["apply"][source] = {
-                "returncode": 127,
-                "stderr_tail": "missing CIR",
-            }
-            apply_stats[source] = None
-            continue
-
-        apply_option = "--cir-apply-index=index=%s module=%s stats=%s" % (
-            index_path,
-            stem,
-            stats_path,
-        )
-        result = runner.run([cir_opt, cir_path, apply_option, "-o", optimized_cir])
-        stages["apply"][source] = stage_result(result)
-        apply_stats[source] = read_json(stats_path)
-        if result["returncode"] != 0 or not os.path.exists(optimized_cir):
-            continue
-
-        verify = runner.run([cir_opt, optimized_cir, "-o", os.devnull])
-        stages["verify_optimized"][source] = stage_result(verify)
-
-    # Import and inline functions selected by the index. Modules without an
-    # import list keep the apply-index output as their final CIR.
     import_stats = {}
     summaries_post = {}
-    for module in manifest["modules"]:
-        source = module["source"]
-        stem = os.path.splitext(source)[0]
-        applied_cir = paths["optimized"][source]
-        imported_cir = os.path.join(imported_dir, stem + ".cir")
-        inlined_cir = os.path.join(inlined_dir, stem + ".cir")
-        import_stats_path = os.path.join(import_dir, stem + ".json")
-        post_summary_path = os.path.join(
-            post_summary_dir, stem + ".summary.json"
-        )
-        paths["imported"][source] = imported_cir
-        paths["inlined"][source] = inlined_cir
-        paths["import_stats"][source] = import_stats_path
-        paths["summaries_post"][source] = post_summary_path
-
-        final_cir = applied_cir
-        plan = index_plan_for(index, stem)
-        import_candidates = plan.get("import_candidates") or []
-        if import_candidates and os.path.exists(applied_cir):
-            import_option = (
-                "--cir-import-index=index=%s module=%s cir-dir=%s stats=%s"
-                % (index_path, stem, cir_dir, import_stats_path)
-            )
-            result = runner.run(
-                [cir_opt, applied_cir, import_option, "-o", imported_cir]
-            )
-            stages["import"][source] = stage_result(result)
-            import_stats[source] = read_json(import_stats_path)
-            if result["returncode"] == 0 and os.path.exists(imported_cir):
-                inline_result = runner.run(
-                    [
-                        cir_opt,
-                        imported_cir,
-                        # The generic MLIR inliner only rewrites terminators
-                        # of top-level blocks. Early returns in nested
-                        # cir.scope/cir.if regions must be flattened first.
-                        "--cir-flatten-cfg",
-                        "--cir-goto-solver",
-                    ]
-                    + (
-                        ["--inline"]
-                        if args.inlining_threshold < 0
-                        else [
-                            "--inline=inlining-threshold=%d"
-                            % args.inlining_threshold
-                        ]
-                    )
-                    + [
-                        "--symbol-dce",
-                        "-o",
-                        inlined_cir,
-                    ]
-                )
-                stages["inline"][source] = stage_result(inline_result)
-                if (
-                    inline_result["returncode"] == 0
-                    and os.path.exists(inlined_cir)
-                ):
-                    final_cir = inlined_cir
-        else:
-            import_stats[source] = None
-
-        paths["final"][source] = final_cir
-        if os.path.exists(final_cir):
-            post_result = runner.run(
-                [
-                    cir_opt,
-                    final_cir,
-                    "--cir-emit-summary=output=%s" % post_summary_path,
-                    "-o",
-                    os.devnull,
-                ]
-            )
-            stages["summary_post"][source] = stage_result(post_result)
-            summaries_post[source] = read_json(post_summary_path)
-        else:
-            summaries_post[source] = None
-
-    # Iterative step: post-inline summaries can expose new exact indirect
-    # calls (inlining substitutes function-pointer arguments). Re-index, apply
-    # the new plan, then run the final CIR cleanup.
-    post_summary_inputs = [
-        paths["summaries_post"][source]
-        for source in module_sources
-        if os.path.exists(paths["summaries_post"].get(source, ""))
-    ]
-    index_post_path = paths["index_post"]
-    index_post_result = runner.run(
-        [cir_lto_index, "--inline-threshold=%d" % threshold]
-        + profile_args
-        + post_summary_inputs
-        + ["-o", index_post_path]
-    )
-    stages["index_post"]["index_post"] = stage_result(index_post_result)
-    index_post = read_json(index_post_path)
-
     apply_post_stats = {}
     internalize_stats = {}
     summaries_final = {}
+
     for module in manifest["modules"]:
         source = module["source"]
         stem = os.path.splitext(source)[0]
-        current_cir = paths["final"][source]
-        postapply_cir = os.path.join(postapply_dir, stem + ".cir")
-        stats_path = os.path.join(apply_post_dir, stem + ".json")
-        internalized_cir = os.path.join(internalized_dir, stem + ".cir")
-        internalize_stats_path = os.path.join(internalize_dir, stem + ".json")
-        final_cir = os.path.join(final_dir, stem + ".cir")
-        final_summary_path = os.path.join(
+        paths["optimized"][source] = os.path.join(optimized_dir, stem + ".cir")
+        paths["apply_stats"][source] = os.path.join(apply_dir, stem + ".json")
+        paths["imported"][source] = os.path.join(imported_dir, stem + ".cir")
+        paths["import_stats"][source] = os.path.join(import_dir, stem + ".json")
+        paths["inlined"][source] = os.path.join(inlined_dir, stem + ".cir")
+        paths["summaries_post"][source] = os.path.join(
+            post_summary_dir, stem + ".summary.json"
+        )
+        paths["postapply"][source] = os.path.join(postapply_dir, stem + ".cir")
+        paths["apply_post_stats"][source] = os.path.join(
+            apply_post_dir, stem + ".json"
+        )
+        paths["internalized"][source] = os.path.join(
+            internalized_dir, stem + ".cir"
+        )
+        paths["internalize_stats"][source] = os.path.join(
+            internalize_dir, stem + ".json"
+        )
+        paths["final_clean"][source] = os.path.join(final_dir, stem + ".cir")
+        paths["summaries_final"][source] = os.path.join(
             final_summary_dir, stem + ".summary.json"
         )
-        paths["postapply"][source] = postapply_cir
-        paths["apply_post_stats"][source] = stats_path
-        paths["internalized"][source] = internalized_cir
-        paths["internalize_stats"][source] = internalize_stats_path
-        paths["final_clean"][source] = final_cir
-        paths["summaries_final"][source] = final_summary_path
-
-        if not os.path.exists(current_cir):
-            apply_post_stats[source] = None
-            summaries_final[source] = None
-            continue
-
-        option = "--cir-apply-index=index=%s module=%s stats=%s" % (
-            index_post_path,
-            stem,
-            stats_path,
+        paths["objects"][source] = os.path.join(object_dir, stem + ".o")
+        driver_apply_stats = driver_module_path(source, "apply/initial", ".json")
+        copy_driver_artifact(driver_apply_stats, paths["apply_stats"][source])
+        apply_stats[source] = read_json(driver_apply_stats)
+        copy_driver_artifact(
+            driver_module_path(source, "apply/initial", ".cir"),
+            paths["optimized"][source],
         )
-        result = runner.run([cir_opt, current_cir, option, "-o", postapply_cir])
-        stages["apply_post"][source] = stage_result(result)
-        apply_post_stats[source] = read_json(stats_path)
-        postapply = current_cir
-        if result["returncode"] == 0 and os.path.exists(postapply_cir):
-            verify = runner.run([cir_opt, postapply_cir, "-o", os.devnull])
-            stages["verify_post"][source] = stage_result(verify)
-            if verify["returncode"] == 0:
-                postapply = postapply_cir
 
-        internally = postapply
-        if os.path.exists(postapply):
-            internalize_option = (
-                "--cir-internalize-index=index=%s module=%s stats=%s"
-                % (index_post_path, stem, internalize_stats_path)
-            )
-            result = runner.run(
-                [
-                    cir_opt,
-                    postapply,
-                    internalize_option,
-                    "-o",
-                    internalized_cir,
-                ]
-            )
-            stages["internalize"][source] = stage_result(result)
-            internalize_stats[source] = read_json(internalize_stats_path)
-            if result["returncode"] == 0 and os.path.exists(internalized_cir):
-                internally = internalized_cir
-
-        cleaned = internally
-        if os.path.exists(internally):
-            cleanup = runner.run(
-                [
-                    cir_opt,
-                    internally,
-                    "--cir-simplify",
-                    "--cir-canonicalize",
-                    "--cir-hoist-allocas",
-                    "-o",
-                    final_cir,
-                ]
-            )
-            stages["optimize_final"][source] = stage_result(cleanup)
-            if cleanup["returncode"] == 0 and os.path.exists(final_cir):
-                cleaned = final_cir
-        paths["final"][source] = cleaned
-
-        if os.path.exists(cleaned):
-            final_summary = runner.run(
-                [
-                    cir_opt,
-                    cleaned,
-                    "--cir-emit-summary=output=%s" % final_summary_path,
-                    "-o",
-                    os.devnull,
-                ]
-            )
-            stages["summary_final"][source] = stage_result(final_summary)
-            summaries_final[source] = read_json(final_summary_path)
+        imported_src = driver_module_path(source, "import", ".cir")
+        import_stats_src = driver_module_path(source, "import", ".json")
+        if os.path.exists(imported_src):
+            copy_driver_artifact(imported_src, paths["imported"][source])
+            copy_driver_artifact(import_stats_src, paths["import_stats"][source])
+            import_stats[source] = read_json(import_stats_src)
         else:
-            summaries_final[source] = None
-
-    for module in manifest["modules"]:
-        source = module["source"]
-        final_cir = paths["final"].get(source, "")
-        object_path = paths["objects"].get(source)
-        if not object_path or not os.path.exists(final_cir):
-            stages["emit_obj"][source] = {
-                "returncode": 127,
-                "stderr_tail": "missing final CIR",
-            }
-            continue
-        emit = runner.run(
-            [
-                clang,
-                "-cc1",
-                "-triple",
-                triple,
-                "-fclangir",
-                "-emit-obj",
-                final_cir,
-                "-o",
-                object_path,
-            ]
+            import_stats[source] = None
+        copy_driver_artifact(
+            driver_module_path(source, "inline", ".cir"),
+            paths["inlined"][source],
         )
-        stages["emit_obj"][source] = stage_result(emit)
+
+        post_summary_src = driver_module_path(
+            source, "summaries/after_inline", ".summary.json"
+        )
+        copy_driver_artifact(post_summary_src, paths["summaries_post"][source])
+        summaries_post[source] = read_json(post_summary_src)
+
+        driver_apply_post = driver_module_path(source, "apply/post", ".json")
+        copy_driver_artifact(driver_apply_post, paths["apply_post_stats"][source])
+        apply_post_stats[source] = read_json(driver_apply_post)
+        copy_driver_artifact(
+            driver_module_path(source, "apply/post", ".cir"),
+            paths["postapply"][source],
+        )
+
+        driver_internalize = driver_module_path(source, "internalize", ".json")
+        copy_driver_artifact(
+            driver_internalize, paths["internalize_stats"][source]
+        )
+        internalize_stats[source] = read_json(driver_internalize)
+        copy_driver_artifact(
+            driver_module_path(source, "internalize", ".cir"),
+            paths["internalized"][source],
+        )
+
+        final_src = driver_module_path(source, "final", ".cir")
+        final_dst = paths["final_clean"][source]
+        copy_driver_artifact(final_src, final_dst)
+        if os.path.exists(final_dst):
+            paths["final"][source] = final_dst
+        elif os.path.exists(paths["inlined"][source]):
+            paths["final"][source] = paths["inlined"][source]
+        else:
+            paths["final"][source] = paths["optimized"][source]
+
+        final_summary_src = driver_module_path(
+            source, "summaries/final", ".summary.json"
+        )
+        copy_driver_artifact(
+            final_summary_src, paths["summaries_final"][source]
+        )
+        summaries_final[source] = read_json(final_summary_src)
+
+        copy_driver_artifact(
+            driver_module_path(source, "objects", ".o"),
+            paths["objects"][source],
+        )
 
     baseline_sources = [
         os.path.join(args.corpus, module["source"])
@@ -1037,22 +957,7 @@ def main():
     )
     stages["baseline_build"]["baseline"] = stage_result(baseline_build)
 
-    main_object = os.path.join(object_dir, "main.o")
-    main_result = runner.run(
-        [clang, "-c", "-I", args.corpus, program_path, "-o", main_object]
-    )
-    stages["optimized_main"]["main"] = stage_result(main_result)
-
-    object_files = [
-        paths["objects"][module["source"]]
-        for module in manifest["modules"]
-        if os.path.exists(paths["objects"][module["source"]])
-    ]
     optimized_binary = paths["optimized_binary"]
-    link_result = runner.run(
-        [clang] + object_files + [main_object, "-o", optimized_binary]
-    )
-    stages["optimized_link"]["optimized"] = stage_result(link_result)
 
     def run_executable(path):
         if not os.path.exists(path):

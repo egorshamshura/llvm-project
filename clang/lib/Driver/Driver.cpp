@@ -125,6 +125,16 @@
 
 using namespace clang::driver;
 using namespace clang;
+
+static bool isClangIRLTO(const llvm::opt::ArgList &Args) {
+  const llvm::opt::Arg *A = Args.getLastArg(options::OPT_fclangir_lto,
+                                            options::OPT_fclangir_lto_EQ);
+  if (!A)
+    return false;
+  if (A->getOption().matches(options::OPT_fclangir_lto))
+    return true;
+  return StringRef(A->getValue()) == "thin";
+}
 using namespace llvm::opt;
 
 template <typename F> static bool usesInput(const ArgList &Args, F &&Fn) {
@@ -3664,6 +3674,21 @@ void Driver::BuildActions(Compilation &C, DerivedArgList &Args,
     return;
   }
 
+  if (const Arg *A = Args.getLastArg(options::OPT_fclangir_lto_EQ))
+    if (StringRef(A->getValue()) != "thin")
+      Diag(clang::diag::err_drv_invalid_value)
+          << A->getAsString(Args) << A->getValue();
+  if (isClangIRLTO(Args)) {
+    Args.ClaimAllArgs(options::OPT_fclangir_lto_import);
+    Args.ClaimAllArgs(options::OPT_fclangir_lto_profile_EQ);
+    Args.ClaimAllArgs(options::OPT_fclangir_lto_out_dir_EQ);
+    Args.ClaimAllArgs(options::OPT_fclangir_lto_report_EQ);
+    Args.ClaimAllArgs(options::OPT_fclangir_lto_jobs_EQ);
+    Args.ClaimAllArgs(options::OPT_fclangir_lto_cache_dir_EQ);
+    Args.ClaimAllArgs(options::OPT_fclangir_lto_no_cache);
+    Args.ClaimAllArgs(options::OPT_Xclangir_lto);
+  }
+
   handleArguments(C, Args, Inputs, Actions);
 
   // The legacy offloading driver has been removed; the new driver is always
@@ -4507,6 +4532,16 @@ Action *Driver::ConstructPhaseAction(
   if (Args.hasArg(options::OPT_sycl_link) && Phase != phases::Link)
     return Input;
 
+  // CIR modules and CIR bytecode are already in their final linkable form
+  // under -fclangir-lto: the link job consumes them directly.
+  const bool ClangIRLTO = isClangIRLTO(Args);
+  if (ClangIRLTO &&
+      (Input->getType() == types::TY_CIR ||
+       Input->getType() == types::TY_CIRBC) &&
+      (Phase == phases::Compile || Phase == phases::Backend ||
+       Phase == phases::Assemble))
+    return Input;
+
   // Build the appropriate action.
   switch (Phase) {
   case phases::Link:
@@ -4608,6 +4643,11 @@ Action *Driver::ConstructPhaseAction(
       return C.MakeAction<VerifyPCHJobAction>(Input, types::TY_Nothing);
     if (Args.hasArg(options::OPT_extract_api))
       return C.MakeAction<ExtractAPIJobAction>(Input, types::TY_API_INFO);
+    if (ClangIRLTO) {
+      if (Args.hasArg(options::OPT_S) && !Args.hasArg(options::OPT_c))
+        return C.MakeAction<CompileJobAction>(Input, types::TY_CIR);
+      return C.MakeAction<CompileJobAction>(Input, types::TY_CIRBC);
+    }
     return C.MakeAction<CompileJobAction>(Input, types::TY_LLVM_BC);
   }
   case phases::Backend: {
@@ -5927,6 +5967,8 @@ const char *Driver::GetNamedOutputPath(Compilation &C, const JobAction &JA,
   } else {
     const char *Suffix =
         types::getTypeTempSuffix(JA.getType(), IsCLMode() || IsDXCMode());
+    if (JA.getType() == types::TY_CIRBC && isClangIRLTO(C.getArgs()))
+      Suffix = "o";
     assert(Suffix && "All types used for output should have a suffix.");
 
     std::string::size_type End = std::string::npos;

@@ -2,11 +2,15 @@
 """Stage 4.1 scale harness for the CIR cross-module/ThinLTO-like pipeline.
 
 The harness runs real multi-TU C programs (MiBench by default) through the
-same CIR pipeline as experiments/cir-lto/harness/run_experiment.py:
+ThinLTO-style clang launch path:
 
-  CIR per TU -> per-TU summaries -> cross-module index -> devirtualization
-  -> re-index -> import + inline -> re-index -> devirtualize again
-  -> internalize -> CIR cleanup -> objects -> link
+  clang -O2 ... -fclangir-lto -c module.c -o module.o   # per-TU CIR bytecode
+  clang ... -fclangir-lto [pipeline flags] module.o ... -o binary
+
+The link command runs the whole cross-module pipeline in one invocation:
+per-TU summaries -> cross-module index -> devirtualization -> re-index ->
+import + inline -> re-index -> devirtualize again -> internalize -> CIR
+cleanup -> objects -> link.
 
 It compares the resulting executable with a conventional native -O2 build
 (stdout/exit code, plus runtime and code-size metrics) and records enough
@@ -227,43 +231,6 @@ def discover_system_includes(resource_dir):
             seen.add(real)
             result.append(path)
     return result
-
-
-def discover_target_flags(clang, triple, env):
-    """Ask the driver for the default target CPU/tune and PIE codegen flags."""
-    command = [clang, "-###", "-O2", "-c", "-x", "c", os.devnull]
-    if triple:
-        command.insert(2, "--target=%s" % triple)
-    result = run_command(command, env=env)
-    text = decode(result.get("stderr", b""))
-    tokens = re.findall(r'"([^"]*)"', text)
-    flags = []
-    for option in (
-        "-target-cpu",
-        "-tune-cpu",
-        "-mrelocation-model",
-        "-pic-level",
-    ):
-        if option in tokens:
-            index = tokens.index(option)
-            if index + 1 < len(tokens):
-                flags.extend([option, tokens[index + 1]])
-    if "-pic-is-pie" in tokens:
-        flags.append("-pic-is-pie")
-    for flag in (
-        "-fmath-errno",
-        "-ffp-contract=on",
-        "-vectorize-loops",
-        "-vectorize-slp",
-        "-faddrsig",
-    ):
-        if flag in tokens:
-            flags.append(flag)
-    for token in tokens:
-        if token.startswith("-fgnuc-version="):
-            flags.append(token)
-            break
-    return flags
 
 
 def normalize_text(text, rules):
@@ -939,6 +906,7 @@ def build_baseline(program, root, ctx, paths, stages, errors):
             include_flags.extend(["-I", os.path.join(root, directory)])
         command = (
             [ctx["clang"], "-O2", "-fno-color-diagnostics"]
+            + ctx.get("driver_base_flags", [])
             + include_flags
             + program.get("cflags", [])
             + ["-c", source, "-o", object_path]
@@ -973,157 +941,70 @@ def build_baseline(program, root, ctx, paths, stages, errors):
 def compile_cir(program, root, ctx, paths, stages, errors):
     labels = ctx["labels"]
     source_by_label = ctx["source_by_label"]
-    include_flags = []
-    for directory in ctx["system_includes"]:
-        include_flags.extend(["-isystem", directory])
+    include_flags = ["-I", root]
+    for directory in program.get("include_dirs", []):
+        include_flags.extend(["-I", os.path.join(root, directory)])
+    base_flags = (
+        [ctx["clang"], "-O2", "-fno-color-diagnostics"]
+        + ctx.get("driver_base_flags", [])
+    )
     for label in labels:
         source = source_by_label[label]
-        output = paths["cir_initial"][label]
+        object_path = paths["cir_objects"][label]
         command = (
-            [
-                ctx["clang"],
-                "-cc1",
-                "-O2",
-                "-triple",
-                ctx["triple"],
-                "-fclangir",
-                "-emit-cir",
-                "-resource-dir",
-                ctx["resource_dir"],
-                "-fno-color-diagnostics",
-            ]
+            base_flags
+            + ["-fclangir-lto", "-c"]
             + include_flags
-            + ["-I", root]
-            + [
-                item
-                for directory in program.get("include_dirs", [])
-                for item in ("-I", os.path.join(root, directory))
-            ]
             + program.get("cflags", [])
-            + ctx["target_flags"]
-            + [source, "-o", output]
+            + [source, "-o", object_path]
         )
         result = run_command(command, timeout=ctx["tool_timeout"], env=ctx["env"])
         stages["cir_compile"][label] = stage_from(result)
-        if result["returncode"] != 0 or not file_exists(output):
+        if result["returncode"] != 0 or not file_exists(object_path):
             add_failure(errors, "cir_compile", label, result)
             continue
-        summary_result = run_command(
-            [
-                ctx["cir_opt"],
-                output,
-                "--cir-emit-summary=output=%s"
-                % paths["summaries_initial"][label],
-                "-o",
-                os.devnull,
-            ],
+        # Keep a textual view of the initial CIR for the op-count metric.
+        # The driver itself consumes the CIR bytecode object directly.
+        text_path = paths["cir_initial"][label]
+        convert = run_command(
+            [ctx["cir_opt"], object_path, "-o", text_path],
             timeout=ctx["tool_timeout"],
             env=ctx["env"],
         )
-        stages["summary_initial"][label] = stage_from(summary_result)
-        if summary_result["returncode"] != 0 or not file_exists(
-            paths["summaries_initial"][label]
-        ):
-            add_failure(errors, "summary_initial", label, summary_result)
+        stages["cir_initial_text"][label] = stage_from(convert)
+        if convert["returncode"] != 0 or not file_exists(text_path):
+            add_failure(errors, "cir_initial_text", label, convert)
 
 
-def run_index(summary_paths, output_path, ctx, stages, stage_name, errors):
-    command = [
-        ctx["cir_lto_index"],
-        "--inline-threshold=%d" % ctx["inline_threshold"],
-        "--import-budget=%d" % ctx["import_budget"],
-        "--import-mode=%s" % ctx["import_mode"],
-        "--import-max-closure-ops=%d" % ctx["import_max_closure_ops"],
-        "--import-min-calls=%d" % ctx["import_min_calls"],
-    ]
-    if ctx.get("promote_virtual"):
-        command.append("--promote-virtual")
-        command.append(
-            "--max-promotion-targets=%d" % ctx["max_promotion_targets"]
-        )
-    if ctx.get("hot_inline_threshold"):
-        command.append(
-            "--hot-inline-threshold=%d" % ctx["hot_inline_threshold"]
-        )
-        command.append(
-            "--hot-closure-budget=%d" % ctx.get("hot_closure_budget", 1000)
-        )
-    if ctx.get("profile_path"):
-        command.append("--profile=%s" % ctx["profile_path"])
-    command += summary_paths + ["-o", output_path]
-    result = run_command(command, timeout=ctx["tool_timeout"], env=ctx["env"])
-    stages[stage_name]["index"] = stage_from(result)
-    if result["returncode"] != 0 or not file_exists(output_path):
-        add_failure(errors, stage_name, "<index>", result)
-        return None
-    index = read_json(output_path)
-    if not isinstance(index, dict):
-        errors.append(
-            {
-                "stage": stage_name,
-                "module": "<index>",
-                "error": "index output is not valid JSON",
-            }
-        )
-        return None
-    return index
+def driver_pipeline_args(ctx, program, profile_path):
+    """Translate the harness configuration into clang -fclangir-lto flags."""
+    args = []
+    if not ctx["skip_import"]:
+        args.append("-fclangir-lto-import")
 
+    def extra(value):
+        args.extend(["-Xclangir-lto", value])
 
-def plan_for(index, label):
-    if not isinstance(index, dict):
-        return None
-    for plan in index.get("plans") or []:
-        if plan.get("module") == label:
-            return plan
-    return None
-
-
-def apply_index_plan(
-    index_path,
-    index,
-    label,
-    source_cir,
-    output_cir,
-    stats_path,
-    ctx,
-    stages,
-    stage_name,
-    errors,
-    critical=True,
-):
-    if not index_path:
-        return source_cir
-    options = "index=%s module=%s stats=%s" % (index_path, label, stats_path)
-    if ctx.get("devirt_max_guarded_targets"):
-        options += " max-guarded-targets=%d" % ctx[
-            "devirt_max_guarded_targets"
-        ]
-    command = [
-        ctx["cir_opt"],
-        source_cir,
-        "--cir-apply-index=%s" % options,
-        "-o",
-        output_cir,
-    ]
-    result = run_command(command, timeout=ctx["tool_timeout"], env=ctx["env"])
-    stages[stage_name][label] = stage_from(result)
-    if result["returncode"] != 0 or not file_exists(output_cir):
-        add_failure(
-            errors if critical else stages.setdefault("warnings", []),
-            stage_name,
-            label,
-            result,
-        )
-        return source_cir
-    verify = run_command(
-        [ctx["cir_opt"], output_cir, "-o", os.devnull],
-        timeout=ctx["tool_timeout"],
-        env=ctx["env"],
+    extra("--import-mode=%s" % ctx["import_mode"])
+    extra("--inline-threshold=%d" % ctx["inline_threshold"])
+    extra("--import-budget=%d" % ctx["import_budget"])
+    extra("--import-max-closure-ops=%d" % ctx["import_max_closure_ops"])
+    extra("--import-min-calls=%d" % ctx["import_min_calls"])
+    extra(
+        "--inlining-threshold=%d"
+        % program.get("inlining_threshold", ctx["inlining_threshold"])
     )
-    stages[stage_name + "_verify"][label] = stage_from(verify)
-    if verify["returncode"] != 0:
-        add_failure(errors, stage_name + "_verify", label, verify)
-    return output_cir
+    if ctx.get("hot_inline_threshold"):
+        extra("--hot-inline-threshold=%d" % ctx["hot_inline_threshold"])
+        extra("--hot-closure-budget=%d" % ctx.get("hot_closure_budget", 1000))
+    if profile_path:
+        args.append("-fclangir-lto-profile=%s" % profile_path)
+    if ctx.get("promote_virtual"):
+        extra("--promote-virtual")
+        extra("--max-promotion-targets=%d" % ctx["max_promotion_targets"])
+    if ctx.get("devirt_max_guarded_targets") is not None:
+        extra("--max-guarded-targets=%d" % ctx["devirt_max_guarded_targets"])
+    return args
 
 
 def run_program(program, ctx):
@@ -1160,19 +1041,8 @@ def run_program(program, ctx):
     ensure_directory(prog_dir)
     directories = {
         "cir_initial": "cir/initial",
-        "summaries_initial": "summaries/initial",
-        "index_initial": "index",
-        "apply_initial": "apply/initial",
-        "summaries_after_apply": "summaries/after_apply",
-        "index_after_apply": "index",
-        "import": "import",
-        "inline": "inline",
-        "summaries_after_inline": "summaries/after_inline",
-        "apply_post": "apply/post",
-        "internalize": "internalize",
-        "final": "final",
-        "summaries_final": "summaries/final",
-        "optimized_objects": "objects/optimized",
+        "cir_objects": "objects/cir_inputs",
+        "driver": "driver",
         "baseline_objects": "objects/baseline",
         "bin": "bin",
         "run": "run",
@@ -1183,85 +1053,66 @@ def run_program(program, ctx):
     }
     for directory in directories.values():
         ensure_directory(directory)
+    driver_dir = directories["driver"]
+    driver_report_path = os.path.join(prog_dir, "driver-report.json")
+
+    def driver_path(parts):
+        return os.path.join(driver_dir, *parts)
+
+    def module_driver_path(label, stage, suffix):
+        return driver_path((label, stage, label + suffix))
 
     paths = {
+        "cir_objects": {
+            label: os.path.join(directories["cir_objects"], label + ".o")
+            for label in labels
+        },
         "cir_initial": {
             label: os.path.join(directories["cir_initial"], label + ".cir")
             for label in labels
         },
         "summaries_initial": {
-            label: os.path.join(
-                directories["summaries_initial"], label + ".summary.json"
-            )
-            for label in labels
-        },
-        "index_initial": os.path.join(directories["index_initial"], "initial.json"),
-        "applied": {
-            label: os.path.join(directories["apply_initial"], label + ".cir")
+            label: module_driver_path(label, "summaries/initial", ".summary.json")
             for label in labels
         },
         "apply_stats": {
-            label: os.path.join(directories["apply_initial"], label + ".json")
+            label: module_driver_path(label, "apply/initial", ".json")
             for label in labels
         },
         "summaries_after_apply": {
-            label: os.path.join(
-                directories["summaries_after_apply"], label + ".summary.json"
+            label: module_driver_path(
+                label, "summaries/after_apply", ".summary.json"
             )
-            for label in labels
-        },
-        "index_after_apply": os.path.join(
-            directories["index_after_apply"], "after_apply.json"
-        ),
-        "imported": {
-            label: os.path.join(directories["import"], label + ".cir")
             for label in labels
         },
         "import_stats": {
-            label: os.path.join(directories["import"], label + ".json")
-            for label in labels
-        },
-        "inlined": {
-            label: os.path.join(directories["inline"], label + ".cir")
+            label: module_driver_path(label, "import", ".json")
             for label in labels
         },
         "summaries_after_inline": {
-            label: os.path.join(
-                directories["summaries_after_inline"], label + ".summary.json"
+            label: module_driver_path(
+                label, "summaries/after_inline", ".summary.json"
             )
-            for label in labels
-        },
-        "index_post": os.path.join(directories["index_after_apply"], "post.json"),
-        "postapplied": {
-            label: os.path.join(directories["apply_post"], label + ".cir")
             for label in labels
         },
         "apply_post_stats": {
-            label: os.path.join(directories["apply_post"], label + ".json")
-            for label in labels
-        },
-        "internalized": {
-            label: os.path.join(directories["internalize"], label + ".cir")
+            label: module_driver_path(label, "apply/post", ".json")
             for label in labels
         },
         "internalize_stats": {
-            label: os.path.join(directories["internalize"], label + ".json")
+            label: module_driver_path(label, "internalize", ".json")
             for label in labels
         },
         "final": {
-            label: os.path.join(directories["final"], label + ".cir")
+            label: module_driver_path(label, "final", ".cir")
             for label in labels
         },
         "summaries_final": {
-            label: os.path.join(
-                directories["summaries_final"], label + ".summary.json"
-            )
+            label: module_driver_path(label, "summaries/final", ".summary.json")
             for label in labels
         },
         "optimized_objects": {
-            label: os.path.join(
-                directories["optimized_objects"], label + ".o"
-            )
+            label: module_driver_path(label, "objects", ".o")
             for label in labels
         },
         "baseline_objects": {
@@ -1278,24 +1129,7 @@ def run_program(program, ctx):
         "baseline_compile": {},
         "baseline_link": {},
         "cir_compile": {},
-        "summary_initial": {},
-        "index_initial": {},
-        "apply_initial": {},
-        "apply_initial_verify": {},
-        "summary_after_apply": {},
-        "index_after_apply": {},
-        "import": {},
-        "inline": {},
-        "inline_verify": {},
-        "summary_after_inline": {},
-        "index_post": {},
-        "apply_post": {},
-        "apply_post_verify": {},
-        "internalize": {},
-        "cleanup": {},
-        "cleanup_verify": {},
-        "summary_final": {},
-        "emit_obj": {},
+        "cir_initial_text": {},
         "optimized_link": {},
         "baseline_run": {},
         "optimized_run": {},
@@ -1307,10 +1141,10 @@ def run_program(program, ctx):
     log("%s: baseline build (%d TUs)" % (name, len(labels)))
     build_baseline(program, root, local_ctx, paths, stages, errors)
 
-    log("%s: CIR compile + summaries" % name)
+    log("%s: CIR compile" % name)
     compile_cir(program, root, local_ctx, paths, stages, errors)
 
-    current = dict(paths["cir_initial"])
+    log("%s: CIR LTO pipeline + link" % name)
     index_initial = None
     index_after_apply = None
     index_post = None
@@ -1318,354 +1152,23 @@ def run_program(program, ctx):
     import_stats = {}
     apply_stats_post = {}
     internalize_stats = {}
-
-    cir_ready = all_present(paths["cir_initial"], labels)
-    summaries_ready = all_present(paths["summaries_initial"], labels)
-    if cir_ready and summaries_ready:
-        log("%s: initial index" % name)
-        index_initial = run_index(
-            [paths["summaries_initial"][label] for label in labels],
-            paths["index_initial"],
-            local_ctx,
-            stages,
-            "index_initial",
-            errors,
-        )
-        index_path_initial = (
-            paths["index_initial"] if index_initial is not None else None
-        )
-
-        log("%s: apply initial index" % name)
-        for label in labels:
-            source_cir = paths["cir_initial"][label]
-            output_cir = paths["applied"][label]
-            current[label] = apply_index_plan(
-                index_path_initial,
-                index_initial,
-                label,
-                source_cir,
-                output_cir,
-                paths["apply_stats"][label],
-                local_ctx,
-                stages,
-                "apply_initial",
-                errors,
-            )
-            apply_stats_initial[label] = read_json(paths["apply_stats"][label])
-            if file_exists(current[label]):
-                summary_result = run_command(
-                    [
-                        ctx["cir_opt"],
-                        current[label],
-                        "--cir-emit-summary=output=%s"
-                        % paths["summaries_after_apply"][label],
-                        "-o",
-                        os.devnull,
-                    ],
-                    timeout=ctx["tool_timeout"],
-                    env=ctx["env"],
-                )
-                stages["summary_after_apply"][label] = stage_from(summary_result)
-                if summary_result["returncode"] != 0 or not file_exists(
-                    paths["summaries_after_apply"][label]
-                ):
-                    add_failure(
-                        errors, "summary_after_apply", label, summary_result
-                    )
-
-        if all_present(paths["summaries_after_apply"], labels):
-            log("%s: re-index after devirtualization" % name)
-            index_after_apply = run_index(
-                [paths["summaries_after_apply"][label] for label in labels],
-                paths["index_after_apply"],
-                local_ctx,
-                stages,
-                "index_after_apply",
-                errors,
-            )
-        else:
-            errors.append(
-                {
-                    "stage": "index_after_apply",
-                    "module": "<index>",
-                    "error": "missing summaries after apply",
-                }
-            )
-        index_path_after_apply = (
-            paths["index_after_apply"]
-            if index_after_apply is not None
-            else None
-        )
-
-        log("%s: import + inline" % name)
-        for label in labels:
-            applied = current[label]
-            imported = paths["imported"][label]
-            inlined = paths["inlined"][label]
-            plan = plan_for(index_after_apply, label)
-            candidates = (plan or {}).get("import_candidates") or []
-            current[label] = applied
-            if ctx["skip_import"]:
-                continue
-            if not candidates or not index_path_after_apply:
-                continue
-            import_result = run_command(
-                [
-                    ctx["cir_opt"],
-                    applied,
-                    "--cir-import-index=index=%s module=%s cir-dir=%s stats=%s"
-                    % (
-                        index_path_after_apply,
-                        label,
-                        directories["cir_initial"],
-                        paths["import_stats"][label],
-                    ),
-                    "-o",
-                    imported,
-                ],
-                timeout=ctx["tool_timeout"],
-                env=ctx["env"],
-            )
-            stages["import"][label] = stage_from(import_result)
-            import_stats[label] = read_json(paths["import_stats"][label])
-            if import_result["returncode"] != 0 or not file_exists(imported):
-                add_failure(warnings, "import", label, import_result)
-                continue
-            current[label] = imported
-            inline_result = run_command(
-                [
-                    ctx["cir_opt"],
-                    imported,
-                    # The generic MLIR inliner only rewrites terminators of
-                    # top-level blocks. Real C functions often return early
-                    # from nested cir.scope/cir.if regions, so flatten the
-                    # CFG before inlining.
-                    "--cir-flatten-cfg",
-                    "--cir-goto-solver",
-                    "--inline=inlining-threshold=%d"
-                    % program.get(
-                        "inlining_threshold", ctx["inlining_threshold"]
-                    ),
-                    "--symbol-dce",
-                    "-o",
-                    inlined,
-                ],
-                timeout=ctx["tool_timeout"],
-                env=ctx["env"],
-            )
-            stages["inline"][label] = stage_from(inline_result)
-            if inline_result["returncode"] != 0 or not file_exists(inlined):
-                add_failure(warnings, "inline", label, inline_result)
-                continue
-            verify = run_command(
-                [ctx["cir_opt"], inlined, "-o", os.devnull],
-                timeout=ctx["tool_timeout"],
-                env=ctx["env"],
-            )
-            stages["inline_verify"][label] = stage_from(verify)
-            if verify["returncode"] != 0:
-                add_failure(warnings, "inline_verify", label, verify)
-                continue
-            current[label] = inlined
-
-        for label in labels:
-            if not file_exists(current[label]):
-                continue
-            summary_result = run_command(
-                [
-                    ctx["cir_opt"],
-                    current[label],
-                    "--cir-emit-summary=output=%s"
-                    % paths["summaries_after_inline"][label],
-                    "-o",
-                    os.devnull,
-                ],
-                timeout=ctx["tool_timeout"],
-                env=ctx["env"],
-            )
-            stages["summary_after_inline"][label] = stage_from(summary_result)
-            if summary_result["returncode"] != 0 or not file_exists(
-                paths["summaries_after_inline"][label]
-            ):
-                add_failure(errors, "summary_after_inline", label, summary_result)
-
-        if all_present(paths["summaries_after_inline"], labels):
-            log("%s: post-inline index" % name)
-            index_post = run_index(
-                [paths["summaries_after_inline"][label] for label in labels],
-                paths["index_post"],
-                local_ctx,
-                stages,
-                "index_post",
-                errors,
-            )
-        else:
-            errors.append(
-                {
-                    "stage": "index_post",
-                    "module": "<index>",
-                    "error": "missing summaries after inline",
-                }
-            )
-        index_path_post = (
-            paths["index_post"] if index_post is not None else None
-        )
-
-        log("%s: apply post index" % name)
-        for label in labels:
-            postapplied = paths["postapplied"][label]
-            current[label] = apply_index_plan(
-                index_path_post,
-                index_post,
-                label,
-                current[label],
-                postapplied,
-                paths["apply_post_stats"][label],
-                local_ctx,
-                stages,
-                "apply_post",
-                errors,
-            )
-            apply_stats_post[label] = read_json(
-                paths["apply_post_stats"][label]
-            )
-
-        log("%s: internalize + cleanup" % name)
-        for label in labels:
-            internally = current[label]
-            internalized = paths["internalized"][label]
-            if index_path_post:
-                internalize_result = run_command(
-                    [
-                        ctx["cir_opt"],
-                        internally,
-                        "--cir-internalize-index=index=%s module=%s stats=%s"
-                        % (index_path_post, label, paths["internalize_stats"][label]),
-                        "-o",
-                        internalized,
-                    ],
-                    timeout=ctx["tool_timeout"],
-                    env=ctx["env"],
-                )
-                stages["internalize"][label] = stage_from(internalize_result)
-                internalize_stats[label] = read_json(
-                    paths["internalize_stats"][label]
-                )
-                if (
-                    internalize_result["returncode"] == 0
-                    and file_exists(internalized)
-                ):
-                    internally = internalized
-                else:
-                    add_failure(
-                        warnings, "internalize", label, internalize_result
-                    )
-            cleaned = paths["final"][label]
-            cleanup_result = run_command(
-                [
-                    ctx["cir_opt"],
-                    internally,
-                    "--cir-simplify",
-                    "--cir-canonicalize",
-                    "--cir-hoist-allocas",
-                    "-o",
-                    cleaned,
-                ],
-                timeout=ctx["tool_timeout"],
-                env=ctx["env"],
-            )
-            stages["cleanup"][label] = stage_from(cleanup_result)
-            if cleanup_result["returncode"] != 0 or not file_exists(cleaned):
-                add_failure(warnings, "cleanup", label, cleanup_result)
-                cleaned = internally
-            else:
-                verify = run_command(
-                    [ctx["cir_opt"], cleaned, "-o", os.devnull],
-                    timeout=ctx["tool_timeout"],
-                    env=ctx["env"],
-                )
-                stages["cleanup_verify"][label] = stage_from(verify)
-                if verify["returncode"] != 0:
-                    add_failure(warnings, "cleanup_verify", label, verify)
-                    cleaned = internally
-            current[label] = cleaned
-            if file_exists(cleaned):
-                summary_result = run_command(
-                    [
-                        ctx["cir_opt"],
-                        cleaned,
-                        "--cir-emit-summary=output=%s"
-                        % paths["summaries_final"][label],
-                        "-o",
-                        os.devnull,
-                    ],
-                    timeout=ctx["tool_timeout"],
-                    env=ctx["env"],
-                )
-                stages["summary_final"][label] = stage_from(summary_result)
-                if summary_result["returncode"] != 0 or not file_exists(
-                    paths["summaries_final"][label]
-                ):
-                    add_failure(
-                        warnings, "summary_final", label, summary_result
-                    )
-    else:
-        errors.append(
-            {
-                "stage": "pipeline",
-                "module": "<program>",
-                "error": "CIR or initial summaries missing; pipeline skipped",
-            }
-        )
-
-    log("%s: lower final CIR to objects" % name)
-    for label in labels:
-        final_cir = current.get(label)
-        object_path = paths["optimized_objects"][label]
-        if not file_exists(final_cir):
-            errors.append(
-                {
-                    "stage": "emit_obj",
-                    "module": label,
-                    "error": "missing final CIR: %s" % final_cir,
-                }
-            )
-            continue
-        emit = run_command(
-            [
-                ctx["clang"],
-                "-cc1",
-                "-O2",
-                "-triple",
-                ctx["triple"],
-                "-fclangir",
-                "-emit-obj",
-                "-fno-color-diagnostics",
-            ]
-            + ctx["target_flags"]
+    current = dict(paths["final"])
+    if all_present(paths["cir_objects"], labels):
+        command = (
+            [ctx["clang"], "-O2", "-fno-color-diagnostics"]
+            + ctx.get("driver_base_flags", [])
             + [
-                final_cir,
-                "-o",
-                object_path,
-            ],
-            timeout=ctx["tool_timeout"],
-            env=ctx["env"],
-        )
-        stages["emit_obj"][label] = stage_from(emit)
-        if emit["returncode"] != 0 or not file_exists(object_path):
-            add_failure(errors, "emit_obj", label, emit)
-
-    if all_present(paths["optimized_objects"], labels):
-        log("%s: link optimized binary" % name)
-        link = run_command(
-            [ctx["clang"], "-fno-color-diagnostics"]
-            + [paths["optimized_objects"][label] for label in labels]
+                "-fclangir-lto",
+                "-fclangir-lto-out-dir=%s" % driver_dir,
+                "-fclangir-lto-report=%s" % driver_report_path,
+            ]
+            + driver_pipeline_args(local_ctx, program, profile_path)
+            + [paths["cir_objects"][label] for label in labels]
             + program.get("link_flags", [])
-            + ["-o", paths["optimized_binary"]],
-            timeout=ctx["tool_timeout"],
-            env=ctx["env"],
+            + ["-o", paths["optimized_binary"]]
         )
-        stages["optimized_link"]["optimized"] = stage_from(link)
+        link = run_command(command, timeout=ctx["tool_timeout"], env=ctx["env"])
+        stages["optimized_link"]["program"] = stage_from(link)
         if link["returncode"] != 0 or not file_exists(paths["optimized_binary"]):
             add_failure(errors, "optimized_link", "<program>", link)
     else:
@@ -1673,9 +1176,23 @@ def run_program(program, ctx):
             {
                 "stage": "optimized_link",
                 "module": "<program>",
-                "error": "missing optimized object files",
+                "error": "missing CIR object files",
             }
         )
+
+    index_initial = read_json(os.path.join(driver_dir, "index.initial.json"))
+    index_after_apply = read_json(
+        os.path.join(driver_dir, "index.after_apply.json")
+    )
+    index_post = read_json(os.path.join(driver_dir, "index.post.json"))
+    for label in labels:
+        apply_stats_initial[label] = read_json(paths["apply_stats"][label])
+        apply_stats_post[label] = read_json(paths["apply_post_stats"][label])
+        internalize_stats[label] = read_json(
+            paths["internalize_stats"][label]
+        )
+        if file_exists(paths["import_stats"][label]):
+            import_stats[label] = read_json(paths["import_stats"][label])
 
     # Warm run captures the output used for correctness comparison. Measured
     # runs discard output to avoid pipe-capture overhead dominating short
@@ -1700,9 +1217,26 @@ def run_program(program, ctx):
                     "error": "%s: %s" % (type(exc).__name__, exc),
                 }
             )
+    for rel in program.get("input_files", []):
+        source_input = os.path.join(root, rel)
+        target_input = os.path.join(paths["run"], os.path.basename(rel))
+        if not file_exists(source_input):
+            errors.append(
+                {
+                    "stage": "prepare_inputs",
+                    "module": "<program>",
+                    "error": "missing input file: %s" % source_input,
+                }
+            )
+        else:
+            shutil.copyfile(source_input, target_input)
     if program.get("stdin"):
         stdin_name = os.path.basename(str(program["stdin"]))
         stdin_path = os.path.join(paths["run"], stdin_name)
+        if not generated_input and not file_exists(stdin_path):
+            source_input = os.path.join(root, str(program["stdin"]))
+            if file_exists(source_input):
+                shutil.copyfile(source_input, stdin_path)
         if not file_exists(stdin_path):
             errors.append(
                 {
@@ -1719,6 +1253,7 @@ def run_program(program, ctx):
     ]
     timeout = ctx["run_timeout_override"] or program.get("timeout", 120)
     repeats = ctx["repeats_override"] or program.get("run_repeats", 3)
+    expected_exit = int(program.get("expected_exit_code", 0))
     baseline_info = None
     optimized_info = None
     baseline_stdout = b""
@@ -1863,13 +1398,13 @@ def run_program(program, ctx):
         baseline_times = [
             pair["baseline"]["seconds"]
             for pair in pairs
-            if pair["baseline"]["returncode"] == 0
+            if pair["baseline"]["returncode"] == expected_exit
             and not pair["baseline"]["timed_out"]
         ]
         optimized_times = [
             pair["optimized"]["seconds"]
             for pair in pairs
-            if pair["optimized"]["returncode"] == 0
+            if pair["optimized"]["returncode"] == expected_exit
             and not pair["optimized"]["timed_out"]
         ]
         baseline_stats = timing_stats(baseline_times)
@@ -1936,31 +1471,9 @@ def run_program(program, ctx):
         if isinstance(stages["baseline_link"].get("baseline"), dict)
         else 0.0
     )
-    optimized_build_seconds = sum(
-        stage_seconds(stages[key])
-        for key in (
-            "cir_compile",
-            "summary_initial",
-            "index_initial",
-            "apply_initial",
-            "apply_initial_verify",
-            "summary_after_apply",
-            "index_after_apply",
-            "import",
-            "inline",
-            "inline_verify",
-            "summary_after_inline",
-            "index_post",
-            "apply_post",
-            "apply_post_verify",
-            "internalize",
-            "cleanup",
-            "cleanup_verify",
-            "summary_final",
-            "emit_obj",
-            "optimized_link",
-        )
-    )
+    optimized_build_seconds = stage_seconds(
+        stages["cir_compile"]
+    ) + stage_seconds(stages["optimized_link"])
 
     critical_failure = bool(errors)
     run_ok = bool(
@@ -2832,13 +2345,6 @@ def main(argv=None):
                 file=sys.stderr,
             )
             return 2
-        if program.get("stdin") and not program.get("generate_input"):
-            print(
-                "error: program %s sets stdin without generate_input"
-                % program.get("name"),
-                file=sys.stderr,
-            )
-            return 2
         generated = program.get("generate_input")
         if generated and int(generated.get("size", 0)) <= 0:
             print(
@@ -2850,11 +2356,13 @@ def main(argv=None):
 
     clang = os.path.join(args.build_dir, "bin", "clang")
     cir_opt = os.path.join(args.build_dir, "bin", "cir-opt")
+    cir_lto = os.path.join(args.build_dir, "bin", "cir-lto")
     cir_lto_index = os.path.join(args.build_dir, "bin", "cir-lto-index")
     llvm_size = os.path.join(args.build_dir, "bin", "llvm-size")
     for tool, label in (
         (clang, "clang"),
         (cir_opt, "cir-opt"),
+        (cir_lto, "cir-lto"),
         (cir_lto_index, "cir-lto-index"),
     ):
         if not os.path.isfile(tool) or not os.access(tool, os.X_OK):
@@ -2888,28 +2396,14 @@ def main(argv=None):
             return 2
         triple = decode(triple_result["stdout"]).strip()
     system_includes = discover_system_includes(resource_dir)
-    target_flags = discover_target_flags(clang, triple, env)
+    driver_base_flags = []
+    if args.triple:
+        driver_base_flags.append("--target=%s" % args.triple)
     if args.target_cpu:
-        target_flags = [
-            flag
-            for index, flag in enumerate(target_flags)
-            if not (
-                flag in ("-target-cpu", "-tune-cpu")
-                or (index > 0 and target_flags[index - 1]
-                    in ("-target-cpu", "-tune-cpu"))
-            )
-        ]
-        target_flags.extend(["-target-cpu", args.target_cpu])
+        driver_base_flags.append("-march=%s" % args.target_cpu)
     if args.tune_cpu:
-        target_flags = [
-            flag
-            for index, flag in enumerate(target_flags)
-            if not (
-                flag == "-tune-cpu"
-                or (index > 0 and target_flags[index - 1] == "-tune-cpu")
-            )
-        ]
-        target_flags.extend(["-tune-cpu", args.tune_cpu])
+        driver_base_flags.append("-mtune=%s" % args.tune_cpu)
+    target_flags = list(driver_base_flags)
 
     out_dir = os.path.abspath(args.out)
     if os.path.exists(out_dir) and not args.keep:
@@ -2944,6 +2438,7 @@ def main(argv=None):
         "system_includes": system_includes,
         "triple": triple,
         "target_flags": target_flags,
+        "driver_base_flags": driver_base_flags,
         "bench_dir": bench_dir,
         "out_dir": out_dir,
         "inline_threshold": args.inline_threshold,

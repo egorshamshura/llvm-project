@@ -288,16 +288,25 @@ TU3.c --clang -fclangir--> CIR3 + summary3 --/                      |
 Реализовано в Stage 5: standalone `build/bin/cir-lto` принимает CIR-модули,
 сам строит summaries/index, применяет devirt/import/inline/internalize,
 lower'ит объекты и линкует. Per-module стадии параллельны (`--jobs`),
-summary/object кеш content-addressed, есть JSON-отчёт. Артефакты пока
-sidecar-файлы, не секции объектного файла; флагов `-fclangir-lto` в clang
-driver нет.
+summary/object кеш content-addressed, есть JSON-отчёт.
+
+Stage 5.4 добавил интеграцию в clang driver:
+
+- `clang -O2 -fclangir-lto -c a.c -o a.o` печатает CIR bytecode object;
+- `clang -O2 -fclangir-lto a.o b.o -o prog` выполняет pre-link шаг
+  `cir-lto --emit-objects-only` (весь cross-module pipeline), подменяет
+  CIR-входы оптимизированными объектами и запускает обычный linker job
+  clang, сохраняя все compile/include/target/link флаги;
+- управления pipeline: `-fclangir-lto-import`, `-fclangir-lto-profile=`,
+  `-fclangir-lto-out-dir=`, `-fclangir-lto-report=`, `-fclangir-lto-jobs=`,
+  `-fclangir-lto-cache-dir=`, `-fclangir-lto-no-cache`, `-Xclangir-lto <arg>`.
 
 Осталось для полной интеграции:
 
-- Флаги: `-fclangir-lto`, `-fclangir-emit-summary`, `-fclangir-lto-index`.
 - Артефакты:
-  - CIR bitcode + summary в секции объектного файла (аналог `.llvm.lto`);
-  - linker plugin или интеграция `cir-lto` в clang driver.
+  - CIR bitcode + summary в секции объектного файла (аналог `.llvm.lto`),
+    сейчас intermediates — sidecar-файлы в out-dir;
+  - поддержка linker-хука для не-GNU/ELF toolchain (Darwin/MSVC).
 - Lazy per-function materialization из bitcode вместо чтения целого CIR.
 - Совместимость: одинаковая версия CIR, triple/ABI, language options; иначе
   summary инвалидируется.

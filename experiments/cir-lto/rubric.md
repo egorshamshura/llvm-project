@@ -56,7 +56,7 @@ schema integration checks.
 
 ## C1 — Corpus builds and pipeline runs (10 points)
 
-1. All 5 TUs compile with `clang -cc1 -fclangir -emit-cir` and the `.cir`
+1. All 5 TUs compile with `clang -O2 -fclangir-lto -S` and the `.cir`
    files exist.
 2. All 5 `cir-opt --cir-emit-summary` runs succeed and their outputs parse as
    JSON.

@@ -26,6 +26,7 @@ executables run with the per-program `run/` directory as cwd.
 | `programs-dispatch.json` | dispatch-c, dispatch-cxx, iface, skew, skew-ternary | 20 | Stage 4.4b/4.6 callback and virtual-dispatch workloads |
 | `programs-branchy.json` | branchy_select, select_friendly | 4 | Stage 4.7/4.8 branch-vs-select parity and profitability |
 | `programs-pipeline.json` | call_pipeline, call_pipeline_medium | 12 | hot cross-TU direct-call import (ThinLTO headroom; tiny and medium stages) |
+| `programs-mibench-extra.json` | adpcm, patricia, qsort, dijkstra, gsm, jpeg_cjpeg | 61 | additional MiBench whole-program/audio/image workloads (Stage 5.5) |
 | `programs-heavy.json` | Lua 5.4.7 | 33 | heavy interpreter stress case; not in the pass/fail production suite |
 | `profiles/` | gprof hotness | — | profile-guided import (`--profile-dir`) |
 | `run_native_lto.py` | — | — | reproducible native LTO baseline (llvm-link + opt + llc) |
@@ -141,6 +142,16 @@ python3 experiments/cir-lto/scale/run_scale.py \
     --programs experiments/cir-lto/scale/programs-pipeline.json \
     --import --repeats 9 --pin-cpu 0
 
+# Extra MiBench programs (6 additional whole-program workloads)
+python3 experiments/cir-lto/scale/run_scale.py \
+    --programs experiments/cir-lto/scale/programs-mibench-extra.json \
+    --repeats 5 --pin-cpu 0
+
+# Native LTO reference for extra MiBench
+python3 experiments/cir-lto/scale/run_native_lto.py \
+    --programs experiments/cir-lto/scale/programs-mibench-extra.json \
+    --repeats 5 --pin-cpu 0
+
 # Native LTO reference for the production suite
 python3 experiments/cir-lto/scale/run_native_lto.py \
     --programs experiments/cir-lto/scale/programs-production.json \
@@ -150,10 +161,44 @@ python3 experiments/cir-lto/scale/run_native_lto.py \
 python3 experiments/cir-lto/scale/run_scale.py --only bitcount --repeats 1
 ```
 
+### ThinLTO-style launch via `clang -fclangir-lto`
+
+The convenient launch path mirrors native ThinLTO (`clang -flto=thin`):
+
+```bash
+# Compile each TU to CIR bytecode (like `clang -flto=thin -c`).
+build/bin/clang -O2 -fclangir-lto -c a.c -o a.o
+build/bin/clang -O2 -fclangir-lto -c b.c -o b.o
+
+# Link through the full CIR cross-module pipeline (like `clang -flto=thin a.o b.o`).
+build/bin/clang -O2 -fclangir-lto -fclangir-lto-import a.o b.o -o prog
+
+# Or compile + link from sources in one command.
+build/bin/clang -O2 -fclangir-lto -fclangir-lto-import -fvisibility=hidden \
+    a.c b.c -lm -o prog
+```
+
+`run_scale.py` and `harness/run_experiment.py` use exactly this launch path.
+The driver emits CIR bytecode for `-c`, then invokes `cir-lto` in a pre-link
+step and performs the final link with the normal linker command, so all clang
+compile/include/target/link flags keep working. Pipeline controls are:
+
+- `-fclangir-lto` / `-fclangir-lto=thin` — enable the CIR LTO mode;
+- `-fclangir-lto-import` — enable cross-module import/inlining;
+- `-fclangir-lto-profile=<file>` — call-count profile;
+- `-fclangir-lto-out-dir=<dir>` — keep pipeline artifacts;
+- `-fclangir-lto-report=<file>` — write the driver JSON report;
+- `-fclangir-lto-jobs=<n>`, `-fclangir-lto-cache-dir=<dir>`,
+  `-fclangir-lto-no-cache` — parallelism and cache controls;
+- `-Xclangir-lto <arg>` — pass any `cir-lto` option, e.g.
+  `--import-mode=all`, `--inline-threshold=40`, `-Xclangir-lto --promote-virtual`.
+
 ### Standalone `cir-lto`
 
-`build/bin/cir-lto` runs the same pipeline on already-emitted CIR modules,
-without the Python harness:
+`build/bin/cir-lto` is the lower-level driver invoked by
+`clang -fclangir-lto`; it can also be called directly on already-emitted CIR
+modules (its `--emit-objects-only`, `--object-output`, `--clang-flag`,
+`--cleanup` options are used by the clang driver):
 
 ```bash
 build/bin/cir-lto out/tu0.cir out/tu1.cir --out-dir /tmp/lto -o /tmp/lto/bin \
@@ -198,45 +243,34 @@ For each program the harness performs:
 
 1. **Native baseline**: compile every TU with `clang -O2 ... -c`, link with the
    program link flags. Objects are kept for code-size metrics.
-2. **CIR build**: emit CIR per TU with
-   `clang -cc1 -O2 -fclangir -emit-cir`, using the resource directory,
-   discovered system include paths and the driver's target/codegen flags.
-   The target flags are discovered from `clang -###` and include target CPU,
-   tune CPU, PIC/PIE, math/vectorization options, `-faddrsig` and
-   `-fgnuc-version=4.2.1`. The GNU version flag is required for `__GNUC__`-
-   gated `always_inline` macros (lz4 is the motivating case).
-3. **Per-TU summaries**: `cir-opt --cir-emit-summary`. Exact
-   array-of-function-pointer initializers additionally record
-   `function_target_order` in slot order.
-4. **Initial index**: `cir-lto-index --inline-threshold ...
-   --import-budget ... --import-mode ...`. For an exact table, resolved
-   indirect calls carry `ordered_global`/`ordered_targets`.
-5. **Devirtualization**: `cir-opt --cir-apply-index` per module. A single
-   target becomes a direct call; an exact table-index call becomes a
-   `cir.switch`; other multi-target calls become a comparison chain. The
-   pass option `max-guarded-targets` (default 1 in the harness devirt-only
-   mode) suppresses multi-target rewrites when they cannot be paired with
-   inlining.
-6. **Re-summary/re-index**: summaries are re-emitted after apply. This is
-   important: devirtualization creates new direct cross-module edges, so the
-   import decision uses the post-devirt graph.
-7. **Import (opt-in)**: for modules with import candidates,
-   `cir-opt --cir-import-index`; then
-   `cir-opt --cir-flatten-cfg --cir-goto-solver
-   --inline=inlining-threshold=N --symbol-dce`.
-   Flattening handles early returns in nested regions; goto-solver converts
-   real C `goto`/labels to branches before inlining (required by bzip2).
-   The index profit model requires a small local closure and, with a profile,
-   a minimum call count; clone-safety facts are always enforced.
-8. **Post-inline index**: re-summary, re-index, second `--cir-apply-index`
-   (inlining can expose new exact targets).
-9. **Internalize + cleanup**: `--cir-internalize-index`, then
-   `--cir-simplify --cir-canonicalize --cir-hoist-allocas`.
-10. **Lower and link**: `clang -cc1 -O2 -fclangir -emit-obj` per final CIR,
-    link the objects.
-11. **Run and compare**: warm run captures output for checking; timed runs
-    discard output and are interleaved (baseline/optimized order reversed on
-    alternate repeats). `--pin-cpu` adds a `taskset` prefix to timed runs.
+2. **CIR build**: compile each TU with `clang -O2 ... -fclangir-lto -c` to a
+   CIR bytecode object. The clang driver forwards the same include, language,
+   target and codegen flags as the native build (`-fvisibility=hidden`,
+   `-fgnuc-version=4.2.1`, PIC/PIE, vectorization, etc. are handled by the
+   driver instead of being rediscovered).
+3. **Pipeline + link**: one
+   `clang -O2 -fclangir-lto <objects> -fclangir-lto-out-dir=... -fclangir-lto-report=... <link flags> -o optimized`
+   invocation runs the complete pipeline inside the driver:
+   - per-TU summaries (`cir-emit-summary`; exact array-of-function-pointer
+     initializers record `function_target_order`);
+   - initial index and devirtualization (`cir-apply-index`; exact table-index
+     calls become `cir.switch`, single targets become direct calls, other
+     multi-target calls are skipped above `max-guarded-targets`);
+   - re-summary/re-index after devirtualization so import decisions see the
+     post-devirt graph;
+   - optional import (`cir-import-index`, then `cir-flatten-cfg`,
+     `cir-goto-solver`, bounded `--inline`, `--symbol-dce`), with clone-safety
+     and the profit model enforced by the index;
+   - post-inline re-index and second `cir-apply-index`;
+   - internalization (`cir-internalize-index`) and CIR cleanup;
+   - per-module object lowering and the final linker job.
+4. **Artifact collection**: the harness reads the driver's
+   `-fclangir-lto-out-dir` tree (summaries/index/apply/import/internalize
+   stats, final CIR and optimized objects) and converts the initial CIR
+   objects to text with `cir-opt` for op-count metrics.
+5. **Run and compare**: warm run captures output for checking; timed runs
+   discard output and are interleaved (baseline/optimized order reversed on
+   alternate repeats). `--pin-cpu` adds a `taskset` prefix to timed runs.
 
 ### Stage 4.2 import safety
 
@@ -455,7 +489,10 @@ and inlines them.
 | CIR import + inline | **1.922** | **2.49x** |
 
 CIR matches native LTO here (parity at best-case; ~1.03x by median) and the
-object is smaller (389 B vs 644 B). This is the concrete answer to "where is the ThinLTO runtime gain":
+object text is 709 B versus 644 B for native separate objects (native LTO
+combined object: 817 B); the new clang-driver lowering emits the same standard
+unwind tables as native, so the comparison is like-for-like. This is the
+concrete answer to "where is the ThinLTO runtime gain":
 in hot cross-module calls, not in compression.
 
 The effect is not an artifact of trivial arithmetic stages.
@@ -639,12 +676,15 @@ inlined, which is why the default now limits multi-target devirt.
 - Struct-heavy C code exposes summary size: the Lua initial summaries are
   ~83 MiB because each function stores its full type spelling. A compact
   type-image/type-ID schema is a follow-up.
-- The Python scale harness remains sequential; the standalone `cir-lto`
-  driver has per-module parallel stages and a content-addressed summary/object
-  cache, but importing is still per-index rather than lazy per-function.
-- `cir-lto` takes already-emitted CIR modules. It does not compile C/C++
-  sources or discover include/target flags; the scale harness remains the
-  source-to-binary reference driver.
+- The Python scale harness remains sequential for baseline compilation and
+  timing; the `cir-lto` stages invoked by `clang -fclangir-lto` run per-module
+  stages in parallel with a content-addressed summary/object cache, but
+  importing is still per-index rather than lazy per-function.
+- `clang -fclangir-lto` compiles C/C++ sources and forwards clang's normal
+  compile/include/target/link flags; the pre-link `cir-lto` hook is currently
+  wired into the GNU/ELF linker toolchain (the platform used by all scale
+  benchmarks). Intermediate CIR/summary artifacts are sidecars in the driver
+  out-dir, not sections of the object file.
 
 ## Next experiments
 

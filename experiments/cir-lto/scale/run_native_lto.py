@@ -263,16 +263,18 @@ def build_program(program, args, ctx, workspace):
                     "timed_out": result["timed_out"],
                 }
             pairs.append(pair)
+        expected_exit = int(program.get("expected_exit_code", 0))
         baseline_times = [
             pair["baseline"]["seconds"]
             for pair in pairs
-            if pair["baseline"]["returncode"] == 0
+            if pair["baseline"]["returncode"] == expected_exit
             and not pair["baseline"]["timed_out"]
         ]
         lto_times = [
             pair["lto"]["seconds"]
             for pair in pairs
-            if pair["lto"]["returncode"] == 0 and not pair["lto"]["timed_out"]
+            if pair["lto"]["returncode"] == expected_exit
+            and not pair["lto"]["timed_out"]
         ]
         baseline_stats = scale.timing_stats(baseline_times)
         lto_stats = scale.timing_stats(lto_times)

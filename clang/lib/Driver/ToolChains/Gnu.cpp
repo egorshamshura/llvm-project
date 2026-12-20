@@ -27,6 +27,7 @@
 #include "llvm/ADT/Twine.h"
 #include "llvm/Option/ArgList.h"
 #include "llvm/Support/CodeGen.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/TargetParser/RISCVISAInfo.h"
@@ -39,6 +40,34 @@ using namespace llvm::opt;
 
 using tools::addMultilibFlag;
 using tools::addPathIfExists;
+
+static bool isClangIRLTO(const ArgList &Args) {
+  const Arg *A = Args.getLastArg(options::OPT_fclangir_lto,
+                                 options::OPT_fclangir_lto_EQ);
+  if (!A)
+    return false;
+  if (A->getOption().matches(options::OPT_fclangir_lto))
+    return true;
+  return StringRef(A->getValue()) == "thin";
+}
+
+static bool hasMLIRBytecodeMagic(StringRef Path) {
+  auto Buffer = llvm::MemoryBuffer::getFile(
+      Path, /*IsVolatile=*/false, /*RequiresNullTerminator=*/false);
+  if (!Buffer)
+    return false;
+  StringRef Data = (*Buffer)->getBuffer();
+  return Data.size() >= 4 && Data[0] == 'M' && Data[1] == 'L' &&
+         static_cast<unsigned char>(Data[2]) == 0xef && Data[3] == 'R';
+}
+
+static bool isCIRLinkInput(const InputInfo &II) {
+  if (II.getType() == types::TY_CIR || II.getType() == types::TY_CIRBC)
+    return true;
+  if (II.getType() == types::TY_Object && II.isFilename())
+    return hasMLIRBytecodeMagic(II.getFilename());
+  return false;
+}
 
 static bool forwardToGCC(const Option &O) {
   // LinkerInput options have been forwarded. Don't duplicate.
@@ -295,6 +324,129 @@ void tools::gnutools::Linker::ConstructJob(Compilation &C, const JobAction &JA,
 
   ArgStringList CmdArgs;
 
+  const bool CIRLTO = isClangIRLTO(Args);
+  InputInfoList LdInputs;
+  InputInfoList CIRInputs;
+  ArgStringList CIRLTOArgs;
+  bool HasCIRInputs = false;
+  if (CIRLTO) {
+    std::vector<std::string> ObjectPaths;
+    for (const auto &II : Inputs) {
+      if (isCIRLinkInput(II)) {
+        HasCIRInputs = true;
+        std::string ObjectPath = D.GetTemporaryPath("cir-lto", "o");
+        if (ObjectPath.empty())
+          return;
+        const char *ObjectPathArg = Args.MakeArgString(ObjectPath);
+        C.addTempFile(ObjectPathArg);
+        ObjectPaths.push_back(ObjectPath);
+        CIRInputs.push_back(II);
+        LdInputs.push_back(
+            InputInfo(types::TY_Object, ObjectPathArg, II.getBaseInput()));
+      } else {
+        LdInputs.push_back(II);
+      }
+    }
+    if (HasCIRInputs) {
+      CIRLTOArgs.push_back("--emit-objects-only");
+      CIRLTOArgs.push_back("--clang");
+      if (!D.DriverExecutable.empty())
+        CIRLTOArgs.push_back(Args.MakeArgString(D.DriverExecutable));
+      else
+        CIRLTOArgs.push_back(
+            Args.MakeArgString(ToolChain.GetProgramPath("clang")));
+      std::string OutDir;
+      if (const Arg *A = Args.getLastArg(options::OPT_fclangir_lto_out_dir_EQ))
+        OutDir = A->getValue();
+      else {
+        OutDir = D.GetTemporaryDirectory("cir-lto");
+        if (OutDir.empty())
+          return;
+        CIRLTOArgs.push_back("--cleanup");
+      }
+      CIRLTOArgs.push_back("--out-dir");
+      CIRLTOArgs.push_back(Args.MakeArgString(OutDir));
+      if (const Arg *A = Args.getLastArg(options::OPT_fclangir_lto_jobs_EQ))
+        CIRLTOArgs.push_back(
+            Args.MakeArgString(Twine("--jobs=") + A->getValue()));
+      if (Args.hasArg(options::OPT_fclangir_lto_import))
+        CIRLTOArgs.push_back("--import");
+      if (const Arg *A = Args.getLastArg(options::OPT_fclangir_lto_profile_EQ))
+        CIRLTOArgs.push_back(
+            Args.MakeArgString(Twine("--profile=") + A->getValue()));
+      if (const Arg *A = Args.getLastArg(options::OPT_fclangir_lto_report_EQ))
+        CIRLTOArgs.push_back(
+            Args.MakeArgString(Twine("--report=") + A->getValue()));
+      if (const Arg *A =
+              Args.getLastArg(options::OPT_fclangir_lto_cache_dir_EQ))
+        CIRLTOArgs.push_back(
+            Args.MakeArgString(Twine("--cache-dir=") + A->getValue()));
+      if (Args.hasArg(options::OPT_fclangir_lto_no_cache))
+        CIRLTOArgs.push_back("--no-cache");
+      for (const std::string &Value :
+           Args.getAllArgValues(options::OPT_Xclangir_lto))
+        CIRLTOArgs.push_back(Args.MakeArgString(Value));
+
+      auto addClangFlag = [&](StringRef Flag) {
+        CIRLTOArgs.push_back("--clang-flag");
+        CIRLTOArgs.push_back(Args.MakeArgString(Flag));
+      };
+      auto addClangArg = [&](const Arg *A) {
+        if (!A)
+          return;
+        ArgStringList Rendered;
+        A->render(Args, Rendered);
+        for (const char *Token : Rendered)
+          addClangFlag(Token);
+      };
+      addClangFlag(Args.MakeArgString(Twine("--target=") + Triple.str()));
+      if (const Arg *A = Args.getLastArg(options::OPT_O_Group))
+        addClangArg(A);
+      else
+        addClangFlag("-O0");
+      addClangArg(Args.getLastArg(options::OPT_g_Group));
+      addClangArg(Args.getLastArg(
+          options::OPT_fPIC, options::OPT_fPIE, options::OPT_fpic,
+          options::OPT_fpie, options::OPT_fno_PIC, options::OPT_fno_PIE,
+          options::OPT_fno_pic, options::OPT_fno_pie));
+      addClangArg(Args.getLastArg(options::OPT_fexceptions,
+                                  options::OPT_fno_exceptions));
+      addClangArg(Args.getLastArg(options::OPT_frtti, options::OPT_fno_rtti));
+      addClangArg(Args.getLastArg(options::OPT_fmath_errno,
+                                  options::OPT_fno_math_errno));
+      addClangArg(Args.getLastArg(options::OPT_ffast_math,
+                                  options::OPT_fno_fast_math));
+      addClangArg(Args.getLastArg(options::OPT_ffp_contract));
+      addClangArg(Args.getLastArg(options::OPT_ftrapping_math,
+                                  options::OPT_fno_trapping_math));
+      addClangArg(Args.getLastArg(options::OPT_fvectorize,
+                                  options::OPT_fno_vectorize));
+      addClangArg(Args.getLastArg(options::OPT_fslp_vectorize,
+                                  options::OPT_fno_slp_vectorize));
+      addClangArg(Args.getLastArg(options::OPT_fno_stack_protector,
+                                  options::OPT_fstack_protector,
+                                  options::OPT_fstack_protector_all,
+                                  options::OPT_fstack_protector_strong));
+      addClangArg(Args.getLastArg(options::OPT_fomit_frame_pointer,
+                                  options::OPT_fno_omit_frame_pointer));
+      addClangArg(Args.getLastArg(options::OPT_fcf_protection,
+                                  options::OPT_fcf_protection_EQ));
+      for (size_t I = 0; I < CIRInputs.size(); ++I) {
+        CIRLTOArgs.push_back("--object-output");
+        CIRLTOArgs.push_back(Args.MakeArgString(ObjectPaths[I]));
+        if (CIRInputs[I].isFilename())
+          CIRLTOArgs.push_back(Args.MakeArgString(CIRInputs[I].getFilename()));
+        else {
+          D.Diag(clang::diag::err_drv_missing_argument)
+              << "CIR linker input" << 1;
+          return;
+        }
+      }
+    }
+  }
+  if (!CIRLTO)
+    LdInputs = Inputs;
+
   // Silence warning for "clang -g foo.o -o foo"
   Args.ClaimAllArgs(options::OPT_g_Group);
   // and "clang -emit-llvm foo.o -o foo"
@@ -439,7 +591,7 @@ void tools::gnutools::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   ToolChain.AddFilePathLibArgs(Args, CmdArgs);
 
   if (auto LTO = ToolChain.getLTOMode(Args); LTO != LTOK_None)
-    addLTOOptions(ToolChain, Args, CmdArgs, Output, Inputs, LTO == LTOK_Thin);
+    addLTOOptions(ToolChain, Args, CmdArgs, Output, LdInputs, LTO == LTOK_Thin);
 
   if (Args.hasArg(options::OPT_Z_Xlinker__no_demangle))
     CmdArgs.push_back("--no-demangle");
@@ -447,7 +599,7 @@ void tools::gnutools::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   bool NeedsSanitizerDeps = addSanitizerRuntimes(ToolChain, Args, CmdArgs, C);
   bool NeedsXRayDeps = addXRayRuntime(ToolChain, Args, CmdArgs);
   addLinkerCompressDebugSectionsOption(ToolChain, Args, CmdArgs);
-  AddLinkerInputs(ToolChain, Inputs, Args, CmdArgs, JA);
+  AddLinkerInputs(ToolChain, LdInputs, Args, CmdArgs, JA);
 
   ToolChain.addOffloadRTLibs(C.getActiveOffloadKinds(), Args, CmdArgs);
 
@@ -600,10 +752,17 @@ void tools::gnutools::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   // ld.
   Args.addAllArgs(CmdArgs, {options::OPT_T});
 
+  if (HasCIRInputs) {
+    const char *CIRLTOExec =
+        Args.MakeArgString(ToolChain.GetProgramPath("cir-lto"));
+    C.addCommand(std::make_unique<Command>(
+        JA, *this, ResponseFileSupport::AtFileCurCP(), CIRLTOExec, CIRLTOArgs,
+        CIRInputs, Output));
+  }
   const char *Exec = Args.MakeArgString(ToolChain.GetLinkerPath());
   C.addCommand(std::make_unique<Command>(JA, *this,
                                          ResponseFileSupport::AtFileCurCP(),
-                                         Exec, CmdArgs, Inputs, Output));
+                                         Exec, CmdArgs, LdInputs, Output));
 }
 
 void tools::gnutools::Assembler::ConstructJob(Compilation &C,

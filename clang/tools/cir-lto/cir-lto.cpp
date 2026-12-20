@@ -69,7 +69,9 @@ static cl::opt<unsigned> InlineThreshold("inline-threshold", cl::init(40));
 static cl::opt<unsigned> HotInlineThreshold("hot-inline-threshold",
                                             cl::init(0));
 static cl::opt<unsigned> HotClosureBudget("hot-closure-budget", cl::init(1000));
-static cl::opt<unsigned> InliningThreshold("inlining-threshold", cl::init(100));
+static cl::opt<int> InliningThreshold(
+    "inlining-threshold",
+    cl::desc("MLIR inlining threshold (-1 = unlimited)"), cl::init(100));
 static cl::opt<unsigned> ImportBudget("import-budget", cl::init(5000));
 static cl::opt<unsigned> ImportMaxClosureOps("import-max-closure-ops",
                                              cl::init(200));
@@ -88,6 +90,18 @@ static cl::list<std::string> LinkArgs("link-arg",
 static cl::opt<bool> Verbose("v", cl::desc("Print every command"));
 static cl::opt<std::string> ReportPath("report",
                                        cl::desc("Write a JSON report"));
+static cl::opt<bool> EmitObjectsOnly(
+    "emit-objects-only",
+    cl::desc("Stop after lowering each module to an object file"));
+static cl::list<std::string> ObjectOutputs(
+    "object-output",
+    cl::desc("Write the object for the corresponding input to this path "
+             "(requires --emit-objects-only)"));
+static cl::opt<bool> Cleanup("cleanup",
+                             cl::desc("Remove --out-dir after a successful run"),
+                             cl::init(false));
+static cl::list<std::string> ClangFlags(
+    "clang-flag", cl::desc("Extra clang driver flag for object lowering"));
 static cl::list<std::string> Inputs(cl::Positional, cl::OneOrMore,
                                     cl::desc("<module.cir>..."));
 
@@ -113,6 +127,7 @@ struct Module {
   std::string finalCir;
   std::string summaryFinal;
   std::string object;
+  std::string objectOutput;
   bool hasImportCandidates = false;
   bool summaryCacheHit = false;
   bool objectCacheHit = false;
@@ -171,6 +186,9 @@ bool writeFile(StringRef path, StringRef contents, std::string &error) {
 }
 
 bool copyFile(StringRef from, StringRef to, std::string &error) {
+  if (from == to)
+    return true;
+  sys::fs::remove(to);
   std::error_code ec = sys::fs::copy_file(from, to);
   if (ec) {
     error = "cannot copy '" + from.str() + "' to '" + to.str() +
@@ -383,12 +401,18 @@ bool importAndInline(const Context &ctx, Module &module, StringRef index) {
     errs() << "cir-lto: " << error << '\n';
     return false;
   }
-  if (!runCirOpt(
-          ctx,
-          {module.imported, "--cir-flatten-cfg", "--cir-goto-solver",
-           "--inline=inlining-threshold=" + std::to_string(InliningThreshold),
-           "--symbol-dce", "-o", module.inlined},
-          module.label + ":inline", error)) {
+  std::vector<std::string> inlineArgs = {module.imported,
+                                         "--cir-flatten-cfg",
+                                         "--cir-goto-solver"};
+  if (InliningThreshold < 0)
+    inlineArgs.push_back("--inline");
+  else
+    inlineArgs.push_back("--inline=inlining-threshold=" +
+                         std::to_string(InliningThreshold));
+  inlineArgs.push_back("--symbol-dce");
+  inlineArgs.push_back("-o");
+  inlineArgs.push_back(module.inlined);
+  if (!runCirOpt(ctx, inlineArgs, module.label + ":inline", error)) {
     errs() << "cir-lto: " << error << '\n';
     return false;
   }
@@ -407,10 +431,21 @@ bool emitObject(const Context &ctx, Module &module) {
     errs() << "cir-lto: " << error << '\n';
     return false;
   }
-  std::string keyMaterial = cirText + "cir-lto-object-v1:" + ctx.clang;
+  std::string keyMaterial = cirText + "cir-lto-object-v2:" + ctx.clang;
   for (const std::string &arg : EmitArgs)
-    keyMaterial += ":" + arg;
+    keyMaterial += ":arg:" + arg;
+  for (const std::string &arg : ClangFlags)
+    keyMaterial += ":flag:" + arg;
   std::string cacheKey = hashText(keyMaterial);
+  auto finishObject = [&]() -> bool {
+    if (!module.objectOutput.empty() &&
+        module.objectOutput != module.object &&
+        !copyFile(module.object, module.objectOutput, error)) {
+      errs() << "cir-lto: " << error << '\n';
+      return false;
+    }
+    return true;
+  };
   if (ctx.cache) {
     std::string cached = pathJoin(ctx.cacheDir, "object");
     cached = pathJoin(cached, cacheKey);
@@ -422,7 +457,7 @@ bool emitObject(const Context &ctx, Module &module) {
       }
       ++ctx.objectHits;
       module.objectCacheHit = true;
-      return true;
+      return finishObject();
     }
     if (!ensureDir(cached, error)) {
       errs() << "cir-lto: " << error << '\n';
@@ -430,11 +465,23 @@ bool emitObject(const Context &ctx, Module &module) {
     }
   }
   ++ctx.objectMisses;
-  std::vector<std::string> command = {ctx.clang,   "-cc1",
-                                      "-O2",       "-fclangir",
-                                      "-emit-obj", "-fno-color-diagnostics"};
-  for (const std::string &arg : EmitArgs)
+  std::vector<std::string> command = {ctx.clang, "-fno-color-diagnostics",
+                                      "-fclangir", "-c"};
+  bool hasOptLevel = false;
+  for (const std::string &arg : ClangFlags) {
+    if (StringRef(arg).starts_with("-O"))
+      hasOptLevel = true;
     command.push_back(arg);
+  }
+  for (const std::string &arg : EmitArgs) {
+    if (StringRef(arg).starts_with("-O"))
+      hasOptLevel = true;
+    command.push_back(arg);
+  }
+  // Preserve the old standalone driver's default optimization level when no
+  // explicit -O flag was supplied.
+  if (!hasOptLevel)
+    command.push_back("-O2");
   command.push_back(module.finalCir);
   command.push_back("-o");
   command.push_back(module.object);
@@ -451,7 +498,7 @@ bool emitObject(const Context &ctx, Module &module) {
       return false;
     }
   }
-  return true;
+  return finishObject();
 }
 
 bool prepareModule(Module &module, const Context &ctx) {
@@ -595,6 +642,20 @@ int main(int argc, char **argv) {
     }
     modules.push_back(std::move(module));
   }
+  if (!ObjectOutputs.empty()) {
+    if (!EmitObjectsOnly) {
+      errs() << "cir-lto: --object-output requires --emit-objects-only\n";
+      return 1;
+    }
+    if (ObjectOutputs.size() != modules.size()) {
+      errs() << "cir-lto: expected " << modules.size()
+             << " --object-output value(s), got " << ObjectOutputs.size()
+             << '\n';
+      return 1;
+    }
+    for (size_t i = 0; i < modules.size(); ++i)
+      modules[i].objectOutput = ObjectOutputs[i];
+  }
 
   bool ok = parallelFor(modules, ctx.jobs, [&](Module &module) {
     return prepareModule(module, ctx);
@@ -712,6 +773,20 @@ int main(int argc, char **argv) {
   if (!ok)
     return 1;
 
+  if (EmitObjectsOnly) {
+    if (Verbose) {
+      errs() << "cir-lto: " << modules.size() << " module(s), cache summary "
+             << ctx.summaryHits << " hit(s) / " << ctx.summaryMisses
+             << " miss(es), object " << ctx.objectHits << " hit(s) / "
+             << ctx.objectMisses << " miss(es)\n";
+    }
+    if (!ReportPath.empty() && !writeReport(ctx, modules, Output))
+      return 1;
+    if (Cleanup)
+      sys::fs::remove_directories(ctx.outDir, /*IgnoreErrors=*/true);
+    return 0;
+  }
+
   std::string finalOutput =
       Output.empty() ? pathJoin(ctx.outDir, "a.out") : Output;
   std::string outputDir = sys::path::parent_path(finalOutput).str();
@@ -739,5 +814,7 @@ int main(int argc, char **argv) {
   }
   if (!ReportPath.empty() && !writeReport(ctx, modules, finalOutput))
     return 1;
+  if (Cleanup)
+    sys::fs::remove_directories(ctx.outDir, /*IgnoreErrors=*/true);
   return 0;
 }

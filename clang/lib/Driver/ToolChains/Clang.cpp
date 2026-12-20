@@ -71,6 +71,16 @@ using namespace clang::driver::tools;
 using namespace clang;
 using namespace llvm::opt;
 
+static bool isClangIRLTO(const ArgList &Args) {
+  const Arg *A = Args.getLastArg(options::OPT_fclangir_lto,
+                                 options::OPT_fclangir_lto_EQ);
+  if (!A)
+    return false;
+  if (A->getOption().matches(options::OPT_fclangir_lto))
+    return true;
+  return StringRef(A->getValue()) == "thin";
+}
+
 static void CheckPreprocessingOptions(const Driver &D, const ArgList &Args) {
   if (Arg *A = Args.getLastArg(options::OPT_C, options::OPT_CC,
                                options::OPT_fminimize_whitespace,
@@ -5484,7 +5494,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     }
   }
 
-  if (Args.hasFlag(options::OPT_fclangir, options::OPT_fno_clangir, false))
+  if (Args.hasFlag(options::OPT_fclangir, options::OPT_fno_clangir, false) ||
+      isClangIRLTO(Args))
     CmdArgs.push_back("-fclangir");
 
   if (IsOpenMPDevice) {

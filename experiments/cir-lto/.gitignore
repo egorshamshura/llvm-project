@@ -1,5 +1,6 @@
 # Generated harness output and caches.
 out/
 scale/out/
+.cache/
 __pycache__/
 *.pyc

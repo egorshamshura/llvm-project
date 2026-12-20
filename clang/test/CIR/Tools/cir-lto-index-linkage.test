@@ -73,7 +73,14 @@
   "language": "#cir.lang<c>",
   "size_type_width": 64,
   "int_type_width": 32,
-  "functions": [],
+  "functions": [
+    {
+      "name": "use_pair",
+      "type": "!cir.func",
+      "linkage": "external",
+      "signature": {"inputs": ["t0"], "returns": [], "vararg": false}
+    }
+  ],
   "globals": [],
   "types": [
     {
@@ -102,7 +109,14 @@
   "language": "#cir.lang<c>",
   "size_type_width": 64,
   "int_type_width": 32,
-  "functions": [],
+  "functions": [
+    {
+      "name": "use_pair",
+      "type": "!cir.func",
+      "linkage": "external",
+      "signature": {"inputs": ["t0"], "returns": [], "vararg": false}
+    }
+  ],
   "globals": [],
   "types": [
     {

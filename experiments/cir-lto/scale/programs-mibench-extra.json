@@ -1,0 +1,207 @@
+{
+  "schema": "cir-lto-scale-programs",
+  "schema_version": 1,
+  "default_bench_dir": "/home/medicalwealth/clangir-research/benchmarks/mibench",
+  "programs": [
+    {
+      "name": "adpcm",
+      "description": "MiBench telecomm/adpcm rawcaudio encode on 26 MiB input (2 TUs)",
+      "root": "telecomm/adpcm",
+      "sources": [
+        "src/adpcm.c",
+        "src/rawcaudio.c"
+      ],
+      "include_dirs": [
+        "src"
+      ],
+      "cflags": [
+        "-std=gnu89"
+      ],
+      "link_flags": [],
+      "stdin": "data/large.pcm",
+      "run_args": [],
+      "run_repeats": 7,
+      "timeout": 120,
+      "normalize": [],
+      "compare": {
+        "mode": "bytes"
+      }
+    },
+    {
+      "name": "patricia",
+      "description": "MiBench network/patricia routing trie on large.udp (2 TUs)",
+      "root": "network/patricia",
+      "sources": [
+        "patricia.c",
+        "patricia_test.c"
+      ],
+      "cflags": [],
+      "link_flags": [],
+      "stdin": "large.udp",
+      "run_args": [
+        "/dev/stdin"
+      ],
+      "expected_exit_code": 1,
+      "run_repeats": 7,
+      "timeout": 120,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    },
+    {
+      "name": "qsort",
+      "description": "MiBench automotive/qsort sorting 60k 3D vectors (1 TU)",
+      "root": "automotive/qsort",
+      "sources": [
+        "qsort_large.c"
+      ],
+      "cflags": [],
+      "link_flags": [
+        "-lm"
+      ],
+      "stdin": "input_large.dat",
+      "run_args": [
+        "/dev/stdin"
+      ],
+      "run_repeats": 7,
+      "timeout": 120,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    },
+    {
+      "name": "dijkstra",
+      "description": "MiBench network/dijkstra shortest paths on input.dat (1 TU)",
+      "root": "network/dijkstra",
+      "sources": [
+        "dijkstra_large.c"
+      ],
+      "cflags": [
+        "-include",
+        "stdlib.h"
+      ],
+      "link_flags": [],
+      "stdin": "input.dat",
+      "run_args": [
+        "/dev/stdin"
+      ],
+      "run_repeats": 7,
+      "timeout": 120,
+      "normalize": [],
+      "compare": {
+        "mode": "exact"
+      }
+    },
+    {
+      "name": "gsm",
+      "description": "MiBench telecomm/gsm toast encoding of large.au (23 TUs)",
+      "root": "telecomm/gsm",
+      "sources": [
+        "src/add.c",
+        "src/code.c",
+        "src/debug.c",
+        "src/decode.c",
+        "src/long_term.c",
+        "src/lpc.c",
+        "src/preprocess.c",
+        "src/rpe.c",
+        "src/gsm_destroy.c",
+        "src/gsm_decode.c",
+        "src/gsm_encode.c",
+        "src/gsm_explode.c",
+        "src/gsm_implode.c",
+        "src/gsm_create.c",
+        "src/gsm_print.c",
+        "src/gsm_option.c",
+        "src/short_term.c",
+        "src/table.c",
+        "src/toast.c",
+        "src/toast_lin.c",
+        "src/toast_ulaw.c",
+        "src/toast_alaw.c",
+        "src/toast_audio.c"
+      ],
+      "include_dirs": [
+        "inc"
+      ],
+      "cflags": [
+        "-std=gnu89",
+        "-DSTUPID_COMPILER",
+        "-DNeedFunctionPrototypes=1",
+        "-DSASR",
+        "-Wno-incompatible-pointer-types"
+      ],
+      "link_flags": [],
+      "stdin": "data/large.au",
+      "run_args": [
+        "-fps",
+        "-c"
+      ],
+      "run_repeats": 7,
+      "timeout": 120,
+      "normalize": [],
+      "compare": {
+        "mode": "bytes"
+      }
+    },
+    {
+      "name": "jpeg_cjpeg",
+      "description": "MiBench consumer/jpeg cjpeg progressive encode of PPM (32 TUs)",
+      "root": "consumer/jpeg",
+      "sources": [
+        "jpeg-6a/jcapimin.c",
+        "jpeg-6a/jcapistd.c",
+        "jpeg-6a/jctrans.c",
+        "jpeg-6a/jcparam.c",
+        "jpeg-6a/jdatadst.c",
+        "jpeg-6a/jcinit.c",
+        "jpeg-6a/jcmaster.c",
+        "jpeg-6a/jcmarker.c",
+        "jpeg-6a/jcmainct.c",
+        "jpeg-6a/jcprepct.c",
+        "jpeg-6a/jccoefct.c",
+        "jpeg-6a/jccolor.c",
+        "jpeg-6a/jcsample.c",
+        "jpeg-6a/jchuff.c",
+        "jpeg-6a/jcphuff.c",
+        "jpeg-6a/jcdctmgr.c",
+        "jpeg-6a/jfdctfst.c",
+        "jpeg-6a/jfdctflt.c",
+        "jpeg-6a/jfdctint.c",
+        "jpeg-6a/jcomapi.c",
+        "jpeg-6a/jutils.c",
+        "jpeg-6a/jerror.c",
+        "jpeg-6a/jmemmgr.c",
+        "jpeg-6a/jmemnobs.c",
+        "jpeg-6a/cjpeg.c",
+        "jpeg-6a/rdppm.c",
+        "jpeg-6a/rdgif.c",
+        "jpeg-6a/rdtarga.c",
+        "jpeg-6a/rdrle.c",
+        "jpeg-6a/rdbmp.c",
+        "jpeg-6a/rdswitch.c",
+        "jpeg-6a/cdjpeg.c"
+      ],
+      "include_dirs": [
+        "jpeg-6a"
+      ],
+      "cflags": [],
+      "link_flags": [],
+      "stdin": "input_large.ppm",
+      "run_args": [
+        "-dct",
+        "int",
+        "-progressive",
+        "-opt"
+      ],
+      "run_repeats": 7,
+      "timeout": 120,
+      "normalize": [],
+      "compare": {
+        "mode": "bytes"
+      }
+    }
+  ]
+}

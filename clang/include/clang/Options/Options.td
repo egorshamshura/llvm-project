@@ -3584,6 +3584,37 @@ def emit_cir_EQ : Joined<["-"], "emit-cir=">, Visibility<[CC1Option]>,
 def emit_cir_bc : Flag<["-"], "emit-cir-bc">,
   Visibility<[CC1Option]>, Group<Action_Group>,
   HelpText<"Build ASTs and then emit ClangIR bytecode">;
+
+def fclangir_lto : Flag<["-"], "fclangir-lto">,
+  Visibility<[ClangOption]>, Group<f_Group>,
+  HelpText<"Enable the CIR-level ThinLTO pipeline">;
+def fclangir_lto_EQ : Joined<["-"], "fclangir-lto=">,
+  Visibility<[ClangOption]>, Group<f_Group>, Values<"thin">,
+  HelpText<"Enable the CIR-level ThinLTO pipeline (thin)">;
+def fclangir_lto_import : Flag<["-"], "fclangir-lto-import">,
+  Visibility<[ClangOption]>, Group<f_Group>,
+  HelpText<"Enable cross-module import/inlining in the CIR LTO pipeline">;
+def fclangir_lto_profile_EQ : Joined<["-"], "fclangir-lto-profile=">,
+  Visibility<[ClangOption]>, Group<f_Group>, MetaVarName<"<file>">,
+  HelpText<"Use a JSON call-count profile for CIR LTO">;
+def fclangir_lto_out_dir_EQ : Joined<["-"], "fclangir-lto-out-dir=">,
+  Visibility<[ClangOption]>, Group<f_Group>, MetaVarName<"<dir>">,
+  HelpText<"Keep CIR LTO intermediate artifacts in <dir>">;
+def fclangir_lto_report_EQ : Joined<["-"], "fclangir-lto-report=">,
+  Visibility<[ClangOption]>, Group<f_Group>, MetaVarName<"<file>">,
+  HelpText<"Write the CIR LTO JSON report to <file>">;
+def fclangir_lto_jobs_EQ : Joined<["-"], "fclangir-lto-jobs=">,
+  Visibility<[ClangOption]>, Group<f_Group>, MetaVarName<"<n>">,
+  HelpText<"Set parallelism for CIR LTO stages">;
+def fclangir_lto_cache_dir_EQ : Joined<["-"], "fclangir-lto-cache-dir=">,
+  Visibility<[ClangOption]>, Group<f_Group>, MetaVarName<"<dir>">,
+  HelpText<"Set the content-addressed cache directory for CIR LTO">;
+def fclangir_lto_no_cache : Flag<["-"], "fclangir-lto-no-cache">,
+  Visibility<[ClangOption]>, Group<f_Group>,
+  HelpText<"Disable the CIR LTO artifact cache">;
+def Xclangir_lto : SeparateOrEq<["-"], "Xclangir-lto">,
+  Flags<[RenderSeparate]>, Visibility<[ClangOption]>,
+  HelpText<"Pass <arg> to the CIR LTO driver">, MetaVarName<"<arg>">;
 /// ClangIR-specific options - END
 
 def flto_EQ : Joined<["-"], "flto=">,
